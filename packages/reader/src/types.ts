@@ -50,6 +50,8 @@ export interface ReaderLabels {
   location: string;
   printed: string;
   locationNote: string;
+  pageRange: string;
+  locationRange: string;
   sections: string;
   previous: string;
   next: string;
@@ -64,6 +66,7 @@ export interface ReaderLabels {
   note: string;
   tags: string;
   addTag: string;
+  removeTag: string;
   add: string;
   tooLong: string;
   closest: string;
@@ -77,6 +80,8 @@ export const DEFAULT_LABELS: ReaderLabels = {
   location: "location",
   printed: "printed",
   locationNote: "locations are reading positions, not page numbers",
+  pageRange: "pages {start}–{end} of {count}",
+  locationRange: "locations {start}–{end} of {count}",
   sections: "Sections…",
   previous: "← Previous",
   next: "Next →",
@@ -91,6 +96,7 @@ export const DEFAULT_LABELS: ReaderLabels = {
   note: "Note (optional)",
   tags: "Tags",
   addTag: "Add a tag: a theme, a form, a link",
+  removeTag: "Remove tag {tag}",
   add: "Add",
   tooLong: "Too long: quotes are limited to {max} characters.",
   closest: "Closest: page {pages}.",

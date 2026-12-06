@@ -52,7 +52,7 @@ export function readerClient(cfg: ClientConfig): void {
     for (const r of ranges) {
       if (r.s < at) continue;
       const href = quoteHref(r.q);
-      out += esc(p.text.slice(at, r.s)) + '<mark id="quote-' + esc(r.q.id) + '"' + (href ? ' data-href="' + esc(href) + '"' : "") + ' title="' + esc(r.title) + '">' + esc(p.text.slice(r.s, r.e)) + "</mark>";
+      out += esc(p.text.slice(at, r.s)) + '<mark id="rd-quote-' + esc(r.q.id) + '"' + (href ? ' data-href="' + esc(href) + '"' : "") + ' title="' + esc(r.title) + '">' + esc(p.text.slice(r.s, r.e)) + "</mark>";
       at = r.e;
     }
     return out + esc(p.text.slice(at));
@@ -71,8 +71,8 @@ export function readerClient(cfg: ClientConfig): void {
     document.title = data.title + " · " + L.reader;
     if (cfg.backUrl) $("back").innerHTML = '<a href="' + esc(fill(cfg.backUrl, { id })) + '">← ' + esc(data.title) + "</a>";
     $("title").textContent = data.title;
-    $("sub").textContent = data.authors.join(", ") + " · " + unit + "s " + data.start + "–" + data.end + " of " + data.page_count +
-      (data.page_kind === "location" ? " · " + L.locationNote : "");
+    const range = say(data.page_kind === "location" ? L.locationRange : L.pageRange, { start: data.start, end: data.end, count: data.page_count });
+    $("sub").textContent = [data.authors.join(", "), range, data.page_kind === "location" ? L.locationNote : ""].filter(Boolean).join(" · ");
     $<HTMLInputElement>("goto").value = String(start);
     $<HTMLButtonElement>("prev").disabled = start <= 1;
     $<HTMLButtonElement>("next").disabled = data.end >= data.page_count;
@@ -103,7 +103,7 @@ export function readerClient(cfg: ClientConfig): void {
 
   function drawTags() {
     $("tagchips").innerHTML = tags.map((t) => '<span class="rd-chip">' + esc(t) +
-      (canWrite ? '<button type="button" data-untag="' + esc(t) + '" aria-label="Remove tag ' + esc(t) + '">×</button>' : "") + "</span>").join("");
+      (canWrite ? '<button type="button" data-untag="' + esc(t) + '" aria-label="' + esc(say(L.removeTag, { tag: t })) + '">×</button>' : "") + "</span>").join("");
   }
   function addTags() {
     const input = $<HTMLInputElement>("tagin");
@@ -143,7 +143,9 @@ export function readerClient(cfg: ClientConfig): void {
       // selected somewhere else, or again once the bar has closed, are a new selection with a new id.
       const page = Math.min(Number(a.dataset.page), Number(b.dataset.page));
       const where = page + ":" + Math.min(sel.anchorOffset, sel.focusOffset) + ":" + text;
-      if (!selection || selection.where !== where) selection = { text, page, where, request_id: "reader-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) };
+      // The same selection again (browsers repeat the event) leaves the bar as it is, with any message from a save.
+      if (selection && selection.where === where) return;
+      selection = { text, page, where, request_id: "reader-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) };
       $("selected").textContent = text.length > 600 ? text.slice(0, 600) + "…" : text;
       const tooLong = text.length > cfg.maxQuote;
       $("qmsg").textContent = tooLong ? say(L.tooLong, { max: cfg.maxQuote.toLocaleString() }) : canWrite ? "" : L.signIn;

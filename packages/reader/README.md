@@ -59,8 +59,9 @@ as it would for an agent, and answers `{ saved: true, quote: { id }, warnings? }
 `{ saved: false, already: true, quote }`, or `{ saved: false, reason, closest?: [{ page }] }`.
 
 Colours follow the host's CSS variables (`--surface`, `--border`, `--bar`, `--muted`, `--text`, `--bg`)
-when it has them; `readerHtml` sets its own, light and dark. Every element id starts with `rd-`, and the
-code runs in its own scope, so neither clashes with the host's page.
+when it has them; `readerHtml` sets its own, light and dark. Every element id starts with `rd-` (a saved
+quote's highlight is `rd-quote-<id>`, so `…/read?page=3#rd-quote-7` opens at it), and the code runs in its
+own scope, so neither clashes with the host's page.
 
 ## License
 
