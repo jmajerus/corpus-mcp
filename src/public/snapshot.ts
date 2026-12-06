@@ -6,6 +6,7 @@ import { pinnedByUuid } from "../data.js";
 import { type BookRow, type Corpus, effectiveCitekey } from "../tools.js";
 import { zoteroMatch } from "../zotero.js";
 import { coversDir, prepareCovers } from "./covers.js";
+import { sitePath } from "./site.js";
 
 /**
  * The public snapshot: the library's catalogue as the public site may show it, copied out of the index
@@ -228,8 +229,6 @@ function previousSites(file: string): Map<string, LinkedSite> {
   return sites;
 }
 
-/** A path on the site itself: "/works/7", never "//host/…" or a URL. */
-const sitePath = (p: unknown): p is string => typeof p === "string" && /^\/(?![/\\])/.test(p);
 
 const keyMap = (v: unknown): Record<string, string> =>
   Object.fromEntries(Object.entries(v && typeof v === "object" ? v : {}).filter(([k, p]) => k && sitePath(p)));

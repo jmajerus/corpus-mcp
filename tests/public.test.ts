@@ -15,7 +15,7 @@ import { coverStore, d1Http } from "../src/public/d1-http.js";
 import { openReplicaState, pending, tick } from "../src/public/drain.js";
 import { replicaScript, snapshotRows } from "../src/public/replica.js";
 import { SNAPSHOT_SCHEMA, buildSnapshot, fetchSites, type LinkedSite, publishSnapshot, type SnapshotOptions } from "../src/public/snapshot.js";
-import { renderPublic } from "../src/public/site.js";
+import { renderPublic, sitePath } from "../src/public/site.js";
 import { sqliteStore } from "../src/public/store.js";
 import { serveHttp } from "../src/server.js";
 import type { Corpus } from "../src/tools.js";
@@ -263,11 +263,18 @@ describe("linked sites", () => {
     return body === undefined ? new Response("no", { status: 404 }) : Response.json(body);
   }) as typeof fetch;
 
+  it("takes only paths on the linked site itself", () => {
+    for (const ok of ["/works/7", "/books/main:1?x=1#q", "/a//b"]) expect(sitePath(ok)).toBe(true);
+    // A tab or newline is dropped by the URL parser, so each of these resolves to another host.
+    for (const bad of ["//evil.example/x", "/\\evil.example", "/\t/evil.example/x", "/\n\\evil.example/x", "https://evil.example/", "works/7", "", 7, null])
+      expect(sitePath(bad)).toBe(false);
+  });
+
   it("fetches site.json and the key list, and keeps the last ones when a site is down", async () => {
     const file = path.join(root, "fetched.db");
     const up = fake({
       "https://quotes.example.org/site.json": { version: 1, name: "Quotes", kind: "quotes", citekeys: "/api/public/citekeys" },
-      "https://quotes.example.org/api/public/citekeys": { citekeys: { author2001networks: "/works/7", bad: "http://elsewhere" }, zotero_keys: {} },
+      "https://quotes.example.org/api/public/citekeys": { citekeys: { author2001networks: "/works/7", bad: "http://elsewhere", slashes: "//elsewhere/x", tab: "/\t/elsewhere/x", newline: "/\n\\elsewhere/x", back: "/\\elsewhere" }, zotero_keys: {} },
     });
     const first = await fetchSites(["https://quotes.example.org/"], file, up);
     expect(first.errors).toEqual([]);

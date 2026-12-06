@@ -4,6 +4,15 @@ import type { PublicStore } from "./store.js";
 import { pathSegment } from "../urls.js";
 
 /**
+ * A path on a linked site itself: "/works/7", never "//host/…" or a URL. No backslash or control
+ * character either: the URL parser drops tabs and newlines, so "/\t/host" would resolve as "//host".
+ * Checked when the key list is fetched, and again where a link is drawn, for snapshots made before.
+ */
+export const sitePath = (p: unknown): p is string =>
+  typeof p === "string" && p.startsWith("/") && !/[\\\u0000-\u001f\u007f]/.test(p) &&
+  new URL(p, "https://site.invalid/").origin === "https://site.invalid";
+
+/**
  * The public site: the library's catalogue, read from the public snapshot (src/public/snapshot.ts) and
  * nothing else, so it can show only what was published. Pages are rendered on the server, the same way on
  * the LAN and in a Worker; `site.json` and the key list let another public site link to these pages.
@@ -216,7 +225,7 @@ async function book(store: PublicStore, id: string): Promise<string | null> {
     ...(shelves.length ? [["Shelves", shelves.map((s) => `<a class="chip muted" href="/shelves/${s.id}">${esc(s.name)}</a>`).join("")] as [string, string]] : []),
     ...(citekeys.length ? [["Citekey", citekeys.map((k) => `<code>${esc(k)}</code>`).join(", ")] as [string, string]] : []),
   ];
-  const elsewhere = links.map((l) => `<li><a href="${esc(l.url)}${esc(l.path)}">${l.kind === "quotes" ? "Quotes from this book" : "This book"} on ${esc(l.name)}</a></li>`).join("");
+  const elsewhere = links.filter((l) => sitePath(l.path)).map((l) => `<li><a href="${esc(l.url)}${esc(l.path)}">${l.kind === "quotes" ? "Quotes from this book" : "This book"} on ${esc(l.name)}</a></li>`).join("");
   const cover = b.cover ? `<img class="cover" src="${esc(coverHref(b.id, b.cover))}" alt="" width="120">` : "";
   return page(store, b.title, "books", `<p><a href="/books">← Books</a></p><h1>${esc(b.title)}</h1>
 <div class="book-entry">${cover}<dl class="entry">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl></div>
