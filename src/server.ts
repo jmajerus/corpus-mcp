@@ -34,6 +34,7 @@ import { DASHBOARD_HTML } from "./web/dashboard.js";
 import { JOB_HTML, JOBS_HTML } from "./web/jobs.js";
 import { PROPOSALS_HTML } from "./web/proposals.js";
 import { READER_HTML } from "./web/quotes.js";
+import { readerRange } from "@jmajerus/reader";
 import { QuoteMcpError, readerQuotes, saveReaderQuote } from "./quoteMcp.js";
 import { ABOUT_HTML } from "./web/about.js";
 import { TAXONOMY_HTML } from "./web/taxonomy.js";
@@ -458,9 +459,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     else if (req.method === "GET" && bookPath?.[2] === "/pages") {
       const book = getBook(c, decodeURIComponent(bookPath[1]));
       if (book.status !== "indexed" || !book.page_count) throw new ToolError(`${book.id} has no indexed text.`);
-      const start = Math.min(Math.max(Number(url.searchParams.get("start")) || 1, 1), book.page_count);
-      const count = Math.min(Math.max(Number(url.searchParams.get("count")) || 4, 1), 12);
-      const end = Math.min(start + count - 1, book.page_count);
+      const { start, end } = readerRange(book.page_count, url.searchParams.get("start"), url.searchParams.get("count"));
       const pages = c.db.prepare("SELECT page_index, label, section_path, text, separator_before FROM pages WHERE book_id = ? AND page_index BETWEEN ? AND ? ORDER BY page_index")
         .all(book.id, start - 1, end - 1) as { page_index: number; label: string | null; section_path: string | null; text: string; separator_before: string | null }[];
       sendJson(res, 200, {

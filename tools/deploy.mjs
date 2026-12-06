@@ -217,7 +217,7 @@ async function deploy({ skipTests }) {
   const tarball = path.join(os.tmpdir(), `corpus-mcp-${id}.tgz`);
   execFileSync("tar", ["czf", tarball, "-C", root, "dist", "deploy", "package.json", "package-lock.json",
     "packages/citekey/package.json", "packages/citekey/dist", "packages/citekey/cases.json",
-    "packages/pdf-text/package.json", "packages/pdf-text/dist"]);
+    "packages/pdf-text/package.json", "packages/pdf-text/dist", "packages/reader/package.json", "packages/reader/dist"]);
   execFileSync("scp", [...sshOptions, tarball, `${CORPUS_HOST}:/tmp/`], { env: sshEnv(), stdio: "inherit" });
   fs.rmSync(tarball);
 

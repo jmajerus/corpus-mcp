@@ -1172,8 +1172,8 @@ a new server, papers-mcp (`~/Workspace/papers-mcp`, its PLAN.md).
    Paperless-ngx scans, and from Calibre. Its stage 0 touches corpus-mcp:
    the PDF extraction, printed page labels, chunking, and the web Reader
    move into a shared package in `packages/`, as `@jmajerus/citekey` did.
-   Built 2026-12-06 as `@jmajerus/pdf-text` (all but the Reader, which
-   follows separately; papers-mcp needs it at its stage 4). It adds what
+   Built 2026-12-06 as `@jmajerus/pdf-text`, and the Reader as
+   `@jmajerus/reader` (papers-mcp's stage 3, its papers list and read view). It adds what
    papers need: running heads and folios kept as `margins`, and
    `inferNumbering` reading them over a paper's wider offsets.
 
