@@ -6,7 +6,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { calibreTimestamp, readCatalogue } from "../src/calibre.js";
-import { chunkPage } from "../src/chunk.js";
+import { chunkPage } from "@jmajerus/pdf-text";
 import type { Config } from "../src/config.js";
 import { bookBibtex } from "../src/bibtex.js";
 import { type CslItem, type PresetName, proposeCitekey as ruleKey, citekeyWellFormed } from "@jmajerus/citekey";
