@@ -1120,6 +1120,69 @@ are not duplicate records, and the two flows should not share buttons or wording
 different book: `app.db` stores only the id. A restore that rolls ids back makes this
 possible; the page says so.
 
+## Scholarly papers (proposed 2026-12-06)
+
+**Why.** Papers belong in Zotero (see *Decisions*: Scope), and corpus-mcp has
+no paper handling beyond that. A DOI is read only from EPUB metadata and
+Calibre identifiers, and only to find duplicates on upload (`doiKey` in
+`src/duplicates.ts`, `recordIdentifier` in `src/upload.ts`). Nothing reads a
+DOI in a PDF's text, and nothing looks one up. Three gaps follow from that:
+
+- A paper uploaded to Calibre is taken in as a book.
+- `cite_passage` types every item as `book` (`cslItem` in `src/tools.ts`). A
+  paper that is in Calibre gets a book citation, with no container title,
+  volume, pages, or DOI, and the filing data it returns is a `@book` BibTeX
+  entry.
+- Nothing searches the text of every paper the way `search_corpus` searches
+  every book. zotero-mcp reads one item at a time (`get_item_fulltext`,
+  `read_pdf_pages`). In research before authoring (see *Living taxonomy*),
+  papers can be read but not searched.
+
+**What.** corpus-mcp stays a books server. It recognizes papers and sends
+them to Zotero. The search across papers, and bringing papers in, belong to
+a new server, papers-mcp (`~/Workspace/papers-mcp`, its PLAN.md).
+
+1. **Recognize papers at intake.** The Upload page scans a PDF's front pages
+   for a DOI or an arXiv id, alongside the printed-ISBN scan it already does
+   there. A file with a DOI or arXiv id, no ISBN, and few pages (threshold to
+   be set from the library) is marked *looks like a paper*. The marked file
+   shows the identifier and a link to papers-mcp's intake for it (until that
+   exists, `zotero_add_item`, or CC's `file_zotero_reference`) instead of
+   adding it to Calibre. A person can still add it to Calibre. corpus-mcp
+   itself still writes nothing to Zotero.
+   The indexer runs the same scan on the books already indexed, as it does
+   for printed ISBNs and years: a versioned column (`printed_dois`), rescanned
+   when its version is bumped. The papers it finds get a filter on the admin
+   Books page, and papers-mcp's intake lists them, so the ones already in
+   Calibre can be moved to Zotero when someone chooses. Until a paper moves,
+   corpus-mcp keeps searching it.
+2. **Cite a paper correctly.** When a book has a DOI (Calibre's identifier,
+   or a printed one a person has confirmed) and no ISBN, `cite_passage` warns
+   that it is probably not a book. Its filing data then offers filing by DOI
+   in place of the ISBN or BibTeX. Once the paper is filed in Zotero and its
+   citekey pinned, Zotero's record is the citation to use. corpus-mcp does
+   not look up journal metadata itself: Zotero's DOI lookup (Crossref) is
+   the authority for it.
+   To consider: widen `CslItem.type` to `article-journal`, `chapter`,
+   `report`, and `thesis` from Calibre data alone. That needs a source for
+   the container title, and Calibre doesn't hold one in a standard field, so
+   the warning comes first.
+3. **Search across papers: papers-mcp.** A full-text search over every
+   Zotero PDF, with reading and citing, and intake by identifier, from
+   Paperless-ngx scans, and from Calibre. Its stage 0 touches corpus-mcp:
+   the PDF extraction, printed page labels, chunking, and the web Reader
+   move into a shared package in `packages/`, as `@jmajerus/citekey` did.
+
+**Stages.** 1 and 2 are small, independent, and can ship together.
+papers-mcp follows its own plan; it doesn't wait on stage 1's count of
+papers, because papers aren't added until they can be searched and cited.
+
+**Open questions.**
+
+- How many papers are in Calibre now? Stage 1's backfill answers this.
+- Should holdings' `find_work` hint at a paper held in both Calibre and
+  Zotero, once stage 1 can tell?
+
 ## Known issues
 
 - **CT 115 ownership.** CT 115 runs as a privileged container, but its root
