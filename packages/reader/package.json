@@ -1,0 +1,30 @@
+{
+  "name": "@jmajerus/reader",
+  "version": "1.0.0",
+  "description": "A web reader for stored document text: pages with printed numbers, sections, highlighted quotes, and select-to-save, mounted on the host's own routes",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jmajerus/corpus-mcp.git",
+    "directory": "packages/reader"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
