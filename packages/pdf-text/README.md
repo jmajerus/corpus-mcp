@@ -12,7 +12,7 @@ where text, pins, and quotes are stored is the caller's business.
 From a GitHub release (npm can't install a git subdirectory):
 
 ```bash
-npm install https://github.com/jmajerus/corpus-mcp/releases/download/pdf-text-v1.0.0/jmajerus-pdf-text-1.0.0.tgz
+npm install https://github.com/jmajerus/corpus-mcp/releases/download/pdf-text-v1.1.0/jmajerus-pdf-text-1.1.0.tgz
 ```
 
 Before a release, on the same machine: `npm install ../corpus-mcp/packages/pdf-text` (build it first with
@@ -34,7 +34,22 @@ const passages = chunkPage(doc.pages[0].paragraphs);           // ~220-word pass
 `label` is the page label the PDF itself carries, or null. Running heads and folios (short blocks in the
 top and bottom 8% of the page) are left out of `paragraphs`; with `margins: true` they come back as
 `margins`, which `inferNumbering` reads. Store `EXTRACTOR_VERSION` with what you extract, and re-extract
-when it changes. EPUB, MOBI, and AZW3 open too (`"epub"` and so on), laid out at a fixed size so
+when it changes.
+
+Version 2 (the default since 1.1.0) reads the text more as it is printed:
+
+- It adds the spaces that tightly justified text sets by position alone. A gap counts as a space when it
+  is wider than the line's usual gap between letters, and wider than a gap beside it, so evenly
+  letterspaced words stay whole.
+- It joins an accent drawn back over its letter ("u" and "¨" become "ü").
+- It joins a PDF block to the one before when a sentence runs on into it: the block before doesn't end
+  a sentence, and this one starts in lowercase.
+- It joins words broken with a hyphen at a line's end, using the document's own words. The joined word
+  is used if the document has it; the hyphen is kept if the document writes the word that way, or if
+  both halves are words in it ("evidence-based"), or if the compound goes on ("face-to-face").
+
+Pages are never joined. Pass `{ version: 1 }` to read text exactly as 1.0.0 did, for stored offsets
+into that text. EPUB, MOBI, and AZW3 open too (`"epub"` and so on), laid out at a fixed size so
 locations stay stable; they have no labels.
 
 ### Printed page numbers

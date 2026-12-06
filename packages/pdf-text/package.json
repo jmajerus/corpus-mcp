@@ -1,6 +1,6 @@
 {
   "name": "@jmajerus/pdf-text",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "PDF text for citing: extraction with outlines and page labels, printed page numbers, passages, tolerant quote matching, and page renders in a worker",
   "type": "module",
   "exports": {
