@@ -3,8 +3,8 @@
   "version": "0.2.0",
   "description": "MCP server for searching, reading, and citing Calibre book libraries",
   "scripts": {
-    "build": "tsc -p packages/citekey/tsconfig.json && tsc -p tsconfig.json",
-    "typecheck": "tsc -p packages/citekey/tsconfig.json && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
+    "build": "tsc -p packages/citekey/tsconfig.json && tsc -p packages/pdf-text/tsconfig.json && tsc -p tsconfig.json",
+    "typecheck": "tsc -p packages/citekey/tsconfig.json && tsc -p packages/pdf-text/tsconfig.json && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
     "test": "vitest run",
     "index": "tsx src/cli.ts index",
     "serve": "tsx src/cli.ts serve",
@@ -20,6 +20,7 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "dependencies": {
     "@jmajerus/citekey": "1.0.0",
+    "@jmajerus/pdf-text": "1.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^13.0.3",
     "css-select": "^7.0.0",
@@ -49,6 +50,7 @@
     "node": ">=22"
   },
   "workspaces": [
-    "packages/citekey"
+    "packages/citekey",
+    "packages/pdf-text"
   ]
 }

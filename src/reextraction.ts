@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { planAnchorMigration, relocatedAnchorPlanner, type AnchorMigration } from "./anchor-migration.js";
 import { type Anchor, storeAnchor } from "./anchors.js";
-import { chunkPage } from "./chunk.js";
+import { chunkPage } from "@jmajerus/pdf-text";
 import { type DB, openDatabase } from "./db.js";
 import { type DataStore, openDataStore, recordChanges } from "./data.js";
 import { extractBook, sectionPaths, type ExtractedBook } from "./extract.js";

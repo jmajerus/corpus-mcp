@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { type BookMetadata, type CatalogueEntry, readCatalogue } from "./calibre.js";
-import { chunkPage } from "./chunk.js";
+import { chunkPage } from "@jmajerus/pdf-text";
 import type { Change, ChangeKind } from "./data.js";
 import { type PresetName, proposeCitekey } from "./citekey.js";
 import { ISBN_SCAN_VERSION, findPrintedIsbns } from "./isbn.js";
