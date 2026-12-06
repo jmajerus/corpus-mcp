@@ -1,5 +1,5 @@
 export {
-  type DocumentFormat, type ExtractOptions, type ExtractedDocument, type ExtractedPage, type OutlineEntry,
+  type DocumentFormat, type ExtractOptions, type ExtractorVersion, type ExtractedDocument, type ExtractedPage, type OutlineEntry,
   EXTRACTOR_VERSION, extractDocument, extractPages, flattenOutline, isReflowable, openDocument, sectionPaths,
 } from "./extract.js";
 export { chunkPage } from "./chunk.js";
