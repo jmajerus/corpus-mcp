@@ -60,7 +60,10 @@ const BOOK_ID = /^[^:\s]+:\d+$/;
 /** Characters BibTeX keys can safely hold. */
 const BIBTEX_KEY = /^[A-Za-z0-9_:.+-]+$/;
 
-/** A book by id ("main:42") or citekey: Calibre's identifier, then a pinned key, then a proposed key held by one book. */
+/**
+ * A book by id ("main:42") or citekey: Calibre's identifier, then a pinned key, then a proposed key held by one
+ * unfiled book. A filed book (one with a Calibre key or a pin) no longer answers to its proposed key.
+ */
 export function getBook(c: Corpus, idOrCitekey: string): BookRow {
   const byId = c.db.prepare<[string], BookRow>("SELECT * FROM books WHERE id = ?");
   if (BOOK_ID.test(idOrCitekey)) {
@@ -77,10 +80,20 @@ export function getBook(c: Corpus, idOrCitekey: string): BookRow {
     if (book) return book;
     throw new ToolError(`Citekey "${key}" is pinned to "${pinned.title}" (${pinned.book_id}), which is no longer in the index.`);
   }
-  const proposed = c.db.prepare<[string], BookRow>("SELECT * FROM books WHERE proposed_citekey = ? ORDER BY id").all(key);
-  if (proposed.length === 1) return proposed[0];
+  // A proposed key names a book only while it is the book's one key: once a book has a Calibre key or a pin,
+  // the generated key (which moves when Calibre's metadata is fixed) points the caller at the real one.
+  const proposed = c.db.prepare<[string], BookRow>("SELECT * FROM books WHERE proposed_citekey = ? ORDER BY id").all(key)
+    .map((book) => ({ book, real: effectiveCitekey(book, pinnedByUuid(c.data, book.uuid)).citekey }));
+  const unfiled = proposed.filter((p) => !p.real);
+  if (unfiled.length === 1) return unfiled[0].book;
+  if (unfiled.length > 1) {
+    throw new ToolError(`Citekey "${key}" is proposed for ${unfiled.length} books (${unfiled.map((p) => p.book.id).join(", ")}). Use a book id.`);
+  }
+  if (proposed.length === 1) {
+    throw new ToolError(`"${key}" was this book's proposed key; it is filed as "${proposed[0].real}". Cite it by that key.`);
+  }
   if (proposed.length > 1) {
-    throw new ToolError(`Citekey "${key}" is proposed for ${proposed.length} books (${proposed.map((b) => b.id).join(", ")}). Use a book id.`);
+    throw new ToolError(`"${key}" was the proposed key of ${proposed.map((p) => `${p.book.id} (filed as "${p.real}")`).join(", ")}. Cite the book by its filed key.`);
   }
   throw new ToolError(`No book "${idOrCitekey}". Use list_books to find book ids or citekeys.`);
 }

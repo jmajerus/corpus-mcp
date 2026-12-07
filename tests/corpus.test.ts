@@ -425,6 +425,18 @@ describe("citekeys", () => {
       expect(listBooks(c, { query: "networksa" }).books.map((b) => b.book_id)).toEqual(["main:1"]);
     });
 
+    it("answers to a proposed key only while the book is unfiled", () => {
+      expect(getBook(c, "author1986networks").id).toBe("main:1");
+      pinCitekey(c, { book_id: "main:1", citekey: "author1986networksa" });
+      expect(() => getBook(c, "author1986networks")).toThrow(/was this book's proposed key; it is filed as "author1986networksa". Cite it by that key/);
+      expect(() => citePassage(c, { book_id: "author1986networks" })).toThrow(/filed as "author1986networksa"/);
+      expect(getBook(c, "main:1").id).toBe("main:1");
+      // A Calibre key counts as filed too.
+      const proposed = getBook(c, "main:2").proposed_citekey!;
+      db.prepare("UPDATE books SET calibre_citekey = 'calibrekey2000' WHERE id = 'main:2'").run();
+      expect(() => getBook(c, proposed)).toThrow(/filed as "calibrekey2000"/);
+    });
+
     it("pins only BibTeX-safe, unique keys and changes a pin only on request", () => {
       expect(() => pinCitekey(c, { book_id: "main:1", citekey: "Not A Key" })).toThrow(/not a BibTeX key/);
       pinCitekey(c, { book_id: "main:1", citekey: "author1986networks" });

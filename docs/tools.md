@@ -60,6 +60,14 @@ Calibre only through a job a person previews and applies (see
 Book ids look like `main:42`. Any tool that takes a book id also takes the book's
 citekey (such as `nye2011future`). Pages are 1-based.
 
+A book's citekey is its Calibre `citekey:` identifier or its pinned key. A book with
+neither (one not yet filed) answers to its proposed key instead, the one generated
+from its Calibre metadata. Once a book is filed, its proposed key no longer finds
+it: the tool fails with the key to use (`"<proposed>" was this book's proposed key;
+it is filed as "<key>"`). A generated key moves when Calibre's metadata is fixed, so
+it can't be relied on once a real key exists. A key a book used to have resolves
+through holdings-mcp, which keeps former keys; corpus-mcp doesn't.
+
 ## Printed pages
 
 A PDF's `page_label` is the number printed on the page, from the PDF's page-label
