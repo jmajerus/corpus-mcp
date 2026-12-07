@@ -58,10 +58,17 @@ const sshOptions = ["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTime
  * The script is the remote command's stdin. Linux rejects one argument longer than 128KB
  * (E2BIG), and the Calibre scripts together are larger than that.
  */
+/**
+ * The remote side of runAsRoot. stdin starts with the sudo password, then the script. The password line is
+ * read here, not by sudo: with passwordless sudo, sudo wouldn't read it, and bash would run it as a command
+ * (printing it in a "command not found" error). It goes to sudo only when sudo asks for one.
+ */
+const AS_ROOT = `IFS= read -r pw; if sudo -n true 2>/dev/null; then exec sudo -n bash -s; else { printf '%s\\n' "$pw"; exec cat; } | sudo -S -p '' bash -s; fi`;
+
 function runAsRoot(host, script, env = {}) {
   const exports = Object.entries(env).map(([k, v]) => `export ${k}=${shellQuote(v)}\n`).join("");
   return new Promise((resolve, reject) => {
-    const ssh = spawn("ssh", [...sshOptions, host, "sudo -S -p '' bash -s"], { env: sshEnv(), stdio: ["pipe", "pipe", "inherit"] });
+    const ssh = spawn("ssh", [...sshOptions, host, AS_ROOT], { env: sshEnv(), stdio: ["pipe", "pipe", "inherit"] });
     let out = "";
     ssh.stdout.on("data", (chunk) => {
       out += chunk;
