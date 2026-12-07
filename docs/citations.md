@@ -68,6 +68,17 @@ given; one that doesn't follow this server's rule gets a warning. A pinned key
 never changes on its own and is accepted anywhere a book id is. A `citekey`
 identifier set in Calibre takes precedence over a pinned key.
 
+A book with neither answers to its proposed key, since that is its only key. Once
+the book is filed, its proposed key no longer finds it, and tools say which key to
+use instead: a proposed key moves whenever Calibre's metadata is fixed.
+
+Corpus-mcp only reads Zotero's citekeys; it never changes them. The suite rule for
+anything that does change one (in Zotero, or by writing a book's key there) is to
+add the old key to the item's Extra as a `tex.ids:` line, merged with any aliases
+already there. Better BibTeX exports these as BibLaTeX `ids`, and Pandoc resolves
+a citation of an alias to its entry, so manuscripts that cite the old key still
+build.
+
 Pinned keys live in `data.db`, which unlike the index is never rebuilt and is
 backed up nightly. `status` lists books whose metadata blocks a key:
 an unknown author, no year, or one author record naming several people.
