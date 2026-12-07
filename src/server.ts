@@ -35,7 +35,7 @@ import { JOB_HTML, JOBS_HTML } from "./web/jobs.js";
 import { PROPOSALS_HTML } from "./web/proposals.js";
 import { READER_HTML } from "./web/quotes.js";
 import { readerRange } from "@jmajerus/reader";
-import { waitingForCorpus } from "./holdings-worklist.js";
+import { forgetWaiting, waitingForCorpus } from "./holdings-worklist.js";
 import { QuoteMcpError, readerQuotes, saveReaderQuote } from "./quoteMcp.js";
 import { ABOUT_HTML } from "./web/about.js";
 import { TAXONOMY_HTML } from "./web/taxonomy.js";
@@ -425,6 +425,8 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
   const html = (body: string) => res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(body);
   try {
     if (req.method !== "GET" && c.writesPaused) throw new ToolError(c.writesPaused);
+    // A change here (a pin, a Zotero match) can settle an item holdings-mcp has waiting for us.
+    if (req.method !== "GET") forgetWaiting();
     const path = url.pathname;
     const pages: Record<string, string> = {
       "/admin/upload": UPLOAD_HTML, "/admin/intake": INTAKE_HTML, "/admin/health": HEALTH_HTML, "/admin/duplicates": DUPLICATES_HTML, "/admin": DASHBOARD_HTML, "/admin/books": BOOKS_HTML, "/admin/categories": CATEGORIES_HTML, "/admin/citekeys": CITEKEYS_HTML,
@@ -730,7 +732,9 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     } else if (req.method === "GET" && path === "/api/admin/metrics") {
       sendJson(res, 200, await adminMetrics(c, config, VERSION));
     } else if (req.method === "GET" && path === "/api/admin/waiting") {
-      // holdings-mcp's worklist items waiting for corpus-mcp; ?book=<id> keeps that book's.
+      // holdings-mcp's worklist items waiting for corpus-mcp; ?book=<id> keeps that book's, and ?fresh=1 skips
+      // the cache (a page asking again after a change here or a dismissal on holdings' worklist).
+      if (url.searchParams.get("fresh")) forgetWaiting();
       const waiting = admin.holdingsUrl ? await waitingForCorpus(c, admin.holdingsUrl) : { items: [], off: true };
       const book = url.searchParams.get("book");
       sendJson(res, 200, book ? { ...waiting, items: waiting.items.filter((i) => i.book?.id === book) } : waiting);

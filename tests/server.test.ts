@@ -27,6 +27,10 @@ let pendingMetadata: any = null;
 let quoteMcp: http.Server;
 const saves: Record<string, unknown>[] = [];
 let quoteMcpQuotes: unknown[] = [];
+let worklistItems: unknown[] = [
+  { check: "likely-missed-matches", label: "Likely missed match", severity: "drift", ref: "calibre:x", detail: "Prints the ISBN of zotero:users/1/K68NNXCK.", target: { service: "corpus-mcp", id: "main:1" } },
+  { check: "one-work-per-exact-key", severity: "drift", ref: "citekey:x", detail: "Not a book here." },
+];
 
 beforeAll(async () => {
   root = tempDir();
@@ -36,10 +40,7 @@ beforeAll(async () => {
     const send = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (req.method === "GET" && req.url?.startsWith("/api/corpus/quotes?book=")) return send(200, { book: {}, quotes: quoteMcpQuotes });
     // Standing in for holdings-mcp too: its worklist items waiting for corpus-mcp.
-    if (req.method === "GET" && req.url === "/api/worklist?owner=corpus-mcp") return send(200, { owner: "corpus-mcp", count: 2, items: [
-      { check: "likely-missed-matches", label: "Likely missed match", severity: "drift", ref: "calibre:x", detail: "Prints the ISBN of zotero:users/1/K68NNXCK.", target: { service: "corpus-mcp", id: "main:1" } },
-      { check: "one-work-per-exact-key", severity: "drift", ref: "citekey:x", detail: "Not a book here." },
-    ] });
+    if (req.method === "GET" && req.url === "/api/worklist?owner=corpus-mcp") return send(200, { owner: "corpus-mcp", count: worklistItems.length, items: worklistItems });
     // The dashboard's probe of quote-mcp: any answer counts as up.
     if (req.method === "GET") return send(200, {});
     let raw = "";
@@ -372,6 +373,17 @@ it("shows holdings-mcp's items waiting for corpus-mcp, all of them or one book's
   expect(one.items.map((i: { check: string }) => i.check)).toEqual(["likely-missed-matches"]);
   expect((await (await fetch(`${base}/api/admin/waiting?book=main%3A9`)).json()).items).toEqual([]);
   expect(await (await fetch(`${base}/admin`)).text()).toContain('id="waiting"');
+
+  // Dismissed on holdings' worklist: the cached answer stands until a page asks for a fresh one.
+  const kept = worklistItems;
+  worklistItems = [];
+  try {
+    expect((await (await fetch(`${base}/api/admin/waiting`)).json()).items).toHaveLength(2);
+    expect((await (await fetch(`${base}/api/admin/waiting?book=main%3A1&fresh=1`)).json()).items).toEqual([]);
+  } finally {
+    worklistItems = kept;
+    await fetch(`${base}/api/admin/waiting?fresh=1`);
+  }
 
   const redirect = await fetch(`${base}/admin/holdings-worklist`, { redirect: "manual" });
   expect([redirect.status, redirect.headers.get("location")]).toEqual([302, `http://127.0.0.1:${(quoteMcp.address() as AddressInfo).port}/worklist?owner=corpus-mcp`]);

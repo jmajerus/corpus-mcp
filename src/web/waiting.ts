@@ -1,7 +1,8 @@
 /**
  * holdings-mcp's worklist items waiting for corpus-mcp (/api/admin/waiting), for the /admin home and a book's
  * page: what's wrong, the book, and what to do, with a link to holdings' worklist, where an item is dismissed.
- * Nothing shows when nothing waits; one line says so when holdings-mcp can't be read.
+ * Nothing shows when nothing waits; one line says so when holdings-mcp can't be read. The list is asked for
+ * again when the page comes back into view, and a book's page asks again after each change it makes.
  */
 export const WAITING_CSS = `
 .waiting { border-left: 4px solid var(--warn); margin-bottom: 14px; }
@@ -12,10 +13,20 @@ export const WAITING_CSS = `
 .waiting .do { display: block; }`;
 
 export const WAITING_JS = `
-async function showWaiting(elementId, bookId) {
+// Asked again, skipping the server's cache, when the page comes back into view (say, from holdings' worklist).
+let waitingArgs = null;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && waitingArgs) showWaiting(waitingArgs[0], waitingArgs[1], true);
+});
+
+async function showWaiting(elementId, bookId, fresh) {
+  waitingArgs = [elementId, bookId];
   const el = document.getElementById(elementId);
+  const query = new URLSearchParams();
+  if (bookId) query.set("book", bookId);
+  if (fresh) query.set("fresh", "1");
   let w;
-  try { w = await api("/api/admin/waiting" + (bookId ? "?book=" + encodeURIComponent(bookId) : "")); }
+  try { w = await api("/api/admin/waiting" + (query.size ? "?" + query : "")); }
   catch (e) { w = { items: [], error: e.message }; }
   if (w.off) { el.hidden = true; return; }
   if (w.error) { el.hidden = false; el.innerHTML = '<p class="note warn">' + esc(w.error) + "</p>"; return; }

@@ -164,11 +164,14 @@ function renderDesired() {
     : '<span class="note">No categories.</span>';
 }
 
+let loaded = false;
 async function load() {
   try { book = await api("/api/books/" + encodeURIComponent(id)); } catch (e) { document.getElementById("book").innerHTML = '<p class="empty">' + esc(e.message) + "</p>"; return; }
   desired = (book.categories.approved || book.categories.calibre).map((t) => t.tag);
   render();
   previewMetadataKey();
+  if (loaded) showWaiting("waiting", id, true);
+  loaded = true;
 }
 
 async function previewMetadataKey() {
