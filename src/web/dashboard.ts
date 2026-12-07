@@ -1,4 +1,5 @@
 import { page } from "./layout.js";
+import { WAITING_CSS, WAITING_JS } from "./waiting.js";
 
 /** /admin: metrics and health at a glance, linking into the object pages, plus the admin jobs. */
 export const DASHBOARD_HTML = page({
@@ -17,11 +18,12 @@ export const DASHBOARD_HTML = page({
 .action p { margin: 0 0 10px; font-size: 0.9rem; }
 .action .buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .action input { width: 100%; margin-bottom: 8px; }
-.status-succeeded { color: var(--ok); } .status-running { color: var(--warn); } .status-failed, .status-interrupted { color: var(--danger); }`,
+.status-succeeded { color: var(--ok); } .status-running { color: var(--warn); } .status-failed, .status-interrupted { color: var(--danger); }` + WAITING_CSS,
   body: `
 <div class="strip" id="dependencies" aria-label="Services corpus-mcp uses"></div>
 <div class="strip" id="subscribers" aria-label="Terminology subscribers" hidden></div>
 <div class="strip" id="neighbors" aria-label="Other services" hidden></div>
+<div id="waiting" hidden></div>
 <h2>Corpus</h2>
 <div id="cards" class="grid"></div>
 <h2>Actions</h2>
@@ -169,5 +171,6 @@ Promise.all([ME, loadJobs()]).then(([me]) => {
   renderActions();
 }).catch((e) => toast(e.message));
 loadMetrics();
-setInterval(loadMetrics, 30000);`,
+setInterval(loadMetrics, 30000);
+showWaiting("waiting");` + WAITING_JS,
 });

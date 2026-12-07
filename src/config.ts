@@ -25,6 +25,8 @@ export interface AdminConfig {
   calibreWebUrl?: string;
   /** quote-mcp on the LAN, where the reader's quotes are kept (src/quoteMcp.ts); undefined is off. */
   quoteMcpUrl?: string;
+  /** holdings-mcp on the LAN, whose worklist items waiting for corpus-mcp the admin pages show (src/holdings-worklist.ts); undefined is off. */
+  holdingsUrl?: string;
 }
 
 
@@ -164,6 +166,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       syncStatus: env.CORPUS_SYNC_STATUS ?? "/var/lib/corpus-mcp/sync-status.json",
       calibreWebUrl: env.CORPUS_CALIBRE_WEB_URL ?? "http://calibre-web.localdomain:8083",
       quoteMcpUrl: /^off$/i.test(env.CORPUS_QUOTE_MCP_URL ?? "") ? undefined : (env.CORPUS_QUOTE_MCP_URL || "http://quote-mcp.localdomain:8000").replace(/\/+$/, ""),
+      holdingsUrl: /^off$/i.test(env.CORPUS_HOLDINGS_URL ?? "") ? undefined : (env.CORPUS_HOLDINGS_URL || "http://holdings-mcp.localdomain:8000").replace(/\/+$/, ""),
     },
     public: publicConfig(env),
     coverLookup: !/^(?:off|false|no|0)$/i.test(env.CORPUS_COVER_LOOKUP ?? ""),

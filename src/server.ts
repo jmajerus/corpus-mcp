@@ -35,6 +35,7 @@ import { JOB_HTML, JOBS_HTML } from "./web/jobs.js";
 import { PROPOSALS_HTML } from "./web/proposals.js";
 import { READER_HTML } from "./web/quotes.js";
 import { readerRange } from "@jmajerus/reader";
+import { waitingForCorpus } from "./holdings-worklist.js";
 import { QuoteMcpError, readerQuotes, saveReaderQuote } from "./quoteMcp.js";
 import { ABOUT_HTML } from "./web/about.js";
 import { TAXONOMY_HTML } from "./web/taxonomy.js";
@@ -445,6 +446,14 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       if (!base) sendJson(res, 404, { error: "Quotes are kept in quote-mcp, which isn't set up here (CORPUS_QUOTE_MCP_URL)." });
       else res.writeHead(302, { location: base + path + url.search }).end();
     }
+    else if (req.method === "GET" && path === "/admin/holdings-worklist") {
+      // Dismissing a waiting item is done on holdings-mcp's worklist, on this request's host with holdings-mcp's name.
+      const host = String(req.headers.host ?? "");
+      const scheme = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim() || url.protocol.replace(/:$/, "");
+      const base = !admin.holdingsUrl ? undefined : /^corpus-mcp[.:]/.test(host) ? `${scheme}://${host.replace(/^corpus-mcp/, "holdings-mcp")}` : admin.holdingsUrl;
+      if (!base) sendJson(res, 404, { error: "holdings-mcp isn't set up here (CORPUS_HOLDINGS_URL)." });
+      else res.writeHead(302, { location: base + "/worklist?owner=corpus-mcp" }).end();
+    }
     else if (req.method === "GET" && bookPath?.[2] === "/cover") {
       const book = getBook(c, decodeURIComponent(bookPath[1]));
       const folder = c.db.prepare("SELECT folder FROM books WHERE id=?").pluck().get(book.id) as string;
@@ -702,6 +711,11 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       sendJson(res, 200, tagCleanupPlan(c, url.searchParams.get("library") ?? config.shelvesLibrary, url.searchParams.getAll("also")));
     } else if (req.method === "GET" && path === "/api/admin/metrics") {
       sendJson(res, 200, await adminMetrics(c, config, VERSION));
+    } else if (req.method === "GET" && path === "/api/admin/waiting") {
+      // holdings-mcp's worklist items waiting for corpus-mcp; ?book=<id> keeps that book's.
+      const waiting = admin.holdingsUrl ? await waitingForCorpus(c, admin.holdingsUrl) : { items: [], off: true };
+      const book = url.searchParams.get("book");
+      sendJson(res, 200, book ? { ...waiting, items: waiting.items.filter((i) => i.book?.id === book) } : waiting);
     } else if (req.method === "GET" && path === "/api/admin/jobs") {
       sendJson(res, 200, { kinds: JOB_KINDS, ...runner.list(Math.min(Math.max(Number(url.searchParams.get("limit")) || 30, 1), 500)) });
     } else if (req.method === "GET" && path.startsWith("/api/admin/covers/")) {

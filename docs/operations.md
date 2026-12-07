@@ -235,6 +235,7 @@ normal refresh; changing backends or Pandoc versions requires staging and anchor
 | `CORPUS_TERMINOLOGY_URL` | `http://terminology-mcp.localdomain:8000` | terminology-mcp on the LAN, whose `cc-subjects` the vocabulary follows and where `add_provisional_term` proposes terms; `off` keeps the vocabulary as installed from a file ([categories](categories.md#installing-from-a-file)) |
 | `CORPUS_TERMINOLOGY_INTERVAL_SECONDS` | `30` | How often the follower reads terminology-mcp's changes; anything under 5 falls back to 30 |
 | `CORPUS_QUOTE_MCP_URL` | `http://quote-mcp.localdomain:8000` | quote-mcp on the LAN, which keeps the reader's quotes and where `/admin/quotes` leads; `off` turns that off |
+| `CORPUS_HOLDINGS_URL` | `http://holdings-mcp.localdomain:8000` | holdings-mcp on the LAN: its worklist items waiting for corpus-mcp show on `/admin` and on each book's page, and `/admin/holdings-worklist` leads to its worklist, where they're dismissed; `off` turns that off |
 | `CORPUS_D1_PROXY_URL` / `CORPUS_D1_PROXY_TOKEN` | unset | The D1 proxy the public catalogue uploads through; deploy copies them from `.env` |
 
 On the server, these live in `/etc/corpus-mcp/env`. That file is systemd's
