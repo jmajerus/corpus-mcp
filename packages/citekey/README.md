@@ -54,6 +54,13 @@ citekeyWellFormed("nye2011futurea", item); // true: the rule's shape, with an op
 Better BibTeX's own name and title handling has cases it does not reproduce, so prefer a key Better
 BibTeX assigned when you have one.
 
+## Names
+
+The author part is the first author's (else editor's) family name, lowercased to ASCII letters and
+hyphens. Academic and professional credentials are not surnames: "Duffy Ph.D." gives `duffy`, and a
+name split on its last word (family "Ph.D.", given "Maureen Duffy") takes the given name's last word.
+Credentials that are also surnames (Ma, Do) are not stripped. (Since 1.1.0.)
+
 ## Cases
 
 [`cases.json`](cases.json) (also exported as `@jmajerus/citekey/cases.json`) holds the rule's test

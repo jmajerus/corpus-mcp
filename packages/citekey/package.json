@@ -1,6 +1,6 @@
 {
   "name": "@jmajerus/citekey",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Citekeys from CSL JSON items by a configurable Better BibTeX-style rule",
   "type": "module",
   "exports": {

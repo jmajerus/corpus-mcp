@@ -113,10 +113,34 @@ export function institutionKey(name: string, options?: PresetName | Partial<Cite
   return words.slice(0, 2).map((word) => word.text).join("");
 }
 
+/**
+ * Academic and professional credentials a name can end with. Names split on the last word ("Maureen
+ * Duffy Ph.D." as family "Ph.D.") put the credential where the surname belongs. Two-letter forms that
+ * are also surnames (Ma, Do, Ms) are left out.
+ */
+const CREDENTIALS = new Set([
+  "phd", "dphil", "md", "edd", "psyd", "dsc", "dds", "dmd", "dnp", "mba", "mph", "msc", "msw", "mfa",
+  "lcsw", "lmft", "lpc", "rn", "jd", "esq", "frcp", "frcs", "faan", "cpa",
+]);
+
+function credential(word: string): boolean {
+  return CREDENTIALS.has(word.toLowerCase().replace(/[.\s]/g, ""));
+}
+
+/** A family name without trailing credentials; when the family is only a credential, the given name's last word. */
+function familyName(name: CslName): string {
+  const words = (name.family ?? "").split(/[\s,]+/).filter(Boolean);
+  while (words.length && credential(words[words.length - 1])) words.pop();
+  if (words.length) return words.join(" ");
+  const given = (name.given ?? "").split(/[\s,]+/).filter((w) => w && !credential(w));
+  return given[given.length - 1] ?? "";
+}
+
 function authorPart(item: CslItem, o: CitekeyOptions): string {
   const first = item.author?.[0] ?? item.editor?.[0];
   // "Gennep, Arnold van" files under Gennep; "Kets de Vries" keeps its words; "Koefoed-Johnsen" keeps its hyphen.
-  if (first?.family) return ascii(first.family).replace(/[^a-z-]/g, "");
+  // A credential ("Ph.D.", "MD") is not a surname.
+  if (first?.family && familyName(first)) return ascii(familyName(first)).replace(/[^a-z-]/g, "");
   if (first?.literal) {
     // An organization's acronym in the publisher field is its usual short name.
     if (o.institution === "acronym" && /^[A-Z]{2,6}$/.test(item.publisher ?? "")) return item.publisher!.toLowerCase();

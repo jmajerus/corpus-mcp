@@ -245,6 +245,86 @@
         }
       },
       "key": "gennepRitesPassage1960"
+    },
+    {
+      "preset": "author-year-word",
+      "input": {
+        "title": "Overcoming Fear",
+        "author": [
+          {
+            "family": "Ph.D.",
+            "given": "Maureen Duffy"
+          }
+        ],
+        "issued": {
+          "date-parts": [
+            [
+              2013
+            ]
+          ]
+        }
+      },
+      "key": "duffy2013overcoming"
+    },
+    {
+      "preset": "author-year-word",
+      "input": {
+        "title": "Overcoming Fear",
+        "author": [
+          {
+            "family": "Duffy Ph.D.",
+            "given": "Maureen"
+          }
+        ],
+        "issued": {
+          "date-parts": [
+            [
+              2013
+            ]
+          ]
+        }
+      },
+      "key": "duffy2013overcoming"
+    },
+    {
+      "preset": "author-year-word",
+      "input": {
+        "title": "Overcoming Fear",
+        "author": [
+          {
+            "family": "Duffy",
+            "given": "Maureen, PhD"
+          }
+        ],
+        "issued": {
+          "date-parts": [
+            [
+              2013
+            ]
+          ]
+        }
+      },
+      "key": "duffy2013overcoming"
+    },
+    {
+      "preset": "author-year-word",
+      "input": {
+        "title": "Rivers of Asia",
+        "author": [
+          {
+            "family": "Ma",
+            "given": "Yo-Yo"
+          }
+        ],
+        "issued": {
+          "date-parts": [
+            [
+              2001
+            ]
+          ]
+        }
+      },
+      "key": "ma2001rivers"
     }
   ]
 }
