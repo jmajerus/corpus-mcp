@@ -223,17 +223,17 @@ function survivor(c: Corpus, key: string): MirrorItem | undefined {
   // Not the item itself: one merged more than once can list its own key among those it replaced.
   const byReplaced = c.data.prepare("SELECT i.* FROM zotero_items i, json_each(i.replaces) r WHERE r.value = ? AND i.key <> r.value AND i.trashed = 0");
   const byKey = c.data.prepare("SELECT * FROM zotero_items WHERE key = ?");
+  const live = (k: string) => { const item = byKey.get(k) as MirrorItem | undefined; return item && !item.trashed ? item : undefined; };
   const seen = new Set<string>();
-  for (let k = key; !seen.has(k); ) {
+  for (let k = key; ; ) {
+    // Live items that each list another as merged into them (A replaces B, B replaces A): none of them
+    // replaced the rest, so the one asked for stands if it's live, else the one where the loop closed.
+    if (seen.has(k)) return live(key) ?? live(k);
     seen.add(k);
     const merged = byReplaced.get(k) as MirrorItem | undefined;
-    if (!merged) {
-      const item = byKey.get(k) as MirrorItem | undefined;
-      return item && !item.trashed ? item : undefined;
-    }
+    if (!merged) return live(k);
     k = merged.key;
   }
-  return undefined;
 }
 
 export interface ZoteroCandidate {

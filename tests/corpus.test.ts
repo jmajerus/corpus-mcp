@@ -19,7 +19,7 @@ import { findPrintedYears, printedYear } from "../src/years.js";
 import { adminBooks, adminCategories } from "../src/adminQueries.js";
 import { citeQuote, deleteQuote, locate, normalizeQuote, quotesOnPages, reanchorQuotes, reflow, saveQuote, searchQuotes, updateQuote } from "../src/quotes.js";
 import { listProposals, normalizeProposalTags, proposeTags, reviewProposal, setBookCategories, tagPlan, taggingWorklist, vocabularyReport } from "../src/tagging.js";
-import { type ZoteroConfig, ZoteroSync, commitPin, linkZotero, syncZotero, zoteroCiteInfo, zoteroMatch, zoteroReport } from "../src/zotero.js";
+import { type ZoteroConfig, ZoteroSync, commitPin, filedZotero, linkZotero, syncZotero, zoteroCiteInfo, zoteroMatch, zoteroReport } from "../src/zotero.js";
 import { Vocabulary, type VocabularyFile, VocabularySource, vocabularyProblems } from "../src/vocabulary.js";
 import { scanLibraries } from "../src/indexer.js";
 import {
@@ -1277,6 +1277,11 @@ describe("zotero mirror", () => {
       relations: { "dc:replaces": ["http://zotero.org/users/1/items/ZZZZ1234", "http://zotero.org/users/1/items/EEEE5555"] } });
     await syncZotero(c, zconfig);
     expect(zoteroMatch(c, getBookRow("main:5")).match).toMatchObject({ key: "ZZZZ1234", matched_by: "calibre_uuid" });
+    // Two live items that each list the other as merged: the one filed stands, and isn't stranded.
+    put("LOOP0001", { title: "Loop One", extra: "Calibre UUID: uuid-loop", relations: { "dc:replaces": "http://zotero.org/users/1/items/LOOP0002" } });
+    put("LOOP0002", { title: "Loop Two", relations: { "dc:replaces": "http://zotero.org/users/1/items/LOOP0001" } });
+    await syncZotero(c, zconfig);
+    expect(filedZotero(c, "uuid-loop")).toEqual({ key: "LOOP0001", stranded: null });
     expect(zoteroMatch(c, getBookRow("main:2")).match).toMatchObject({ key: "KKKK9999", matched_by: "confirmed" });
     expect(zoteroMatch(c, getBookRow("main:1")).match).toMatchObject({ key: "MMMM0000", matched_by: "calibre_uuid" });
     // The pin stays; the kept item's different key is reported for a person.
