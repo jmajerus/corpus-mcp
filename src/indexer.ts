@@ -6,6 +6,7 @@ import { chunkPage } from "@jmajerus/pdf-text";
 import type { Change, ChangeKind } from "./data.js";
 import { type PresetName, proposeCitekey } from "./citekey.js";
 import { ISBN_SCAN_VERSION, findPrintedIsbns } from "./isbn.js";
+import { scanPaperIds } from "./papers.js";
 import { YEAR_SCAN_VERSION, findPrintedYears, printedYear } from "./years.js";
 import { TITLE_PAGE_SCAN_VERSION, scanTitlePage } from "./titlepage.js";
 import type { Config } from "./config.js";
@@ -273,6 +274,9 @@ function fillDerivedColumns(db: DB, preset: PresetName): void {
     }
   })();
 
+  // DOIs and arXiv ids on the first pages and the last: what marks a scholarly paper (src/papers.ts).
+  scanPaperIds(db);
+
   // The year the copyright page prints, scanned the same way.
   const unscanned = db.prepare(`
     SELECT id, page_count, extractor_version FROM books
@@ -332,7 +336,7 @@ function metadataColumns(m: BookMetadata, preset: PresetName) {
   return {
     calibre_id: m.calibreId, uuid: m.uuid, title: m.title, authors: JSON.stringify(m.authors),
     author_sorts: JSON.stringify(m.authorSorts), publisher: m.publisher, year: m.year, added: m.added, language: m.language,
-    isbn: m.isbn, calibre_citekey: m.citekey, proposed_citekey: proposal.key,
+    isbn: m.isbn, calibre_citekey: m.citekey, calibre_doi: m.doi ?? null, calibre_arxiv: m.arxiv ?? null, proposed_citekey: proposal.key,
     citekey_blockers: JSON.stringify(proposal.blockers), tags: JSON.stringify(m.tags), description: m.description,
   };
 }
@@ -342,7 +346,7 @@ function writeBook(db: DB, preset: PresetName, id: string, library: string, fold
     id, library, folder, ...metadataColumns(m, preset),
     format: null, file_path: null, file_size: null, file_mtime: null, sha256: null,
     extractor_version: EXTRACTOR_VERSION, reflowable: null, page_count: null, error: null,
-    printed_isbns: null, printed_isbns_version: null, printed_years: null, printed_years_version: null, printed_year: null, title_page: null, title_page_version: null, text_chars: null,
+    printed_isbns: null, printed_isbns_version: null, printed_years: null, printed_years_version: null, printed_year: null, title_page: null, title_page_version: null, paper_ids: null, paper_ids_version: null, text_chars: null,
     indexed_at: new Date().toISOString(), ...fields,
   };
   const columns = Object.keys(row);

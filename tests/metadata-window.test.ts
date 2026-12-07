@@ -1,3 +1,4 @@
+import { PAPER_SCAN_VERSION } from "../src/papers.js";
 import { afterAll, afterEach, expect, it } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { refreshDerivedMetadata } from "../src/indexer.js";
@@ -79,7 +80,8 @@ it("invalidates prior Pandoc window caches once while leaving legacy caches unch
   book("legacy", 1, [{ text: "Copyright 2012" }]);
   db.prepare(`UPDATE books SET year=2000, text_chars=10, printed_isbns='[]', printed_isbns_version=2,
     printed_years='[]', printed_years_version=?, printed_year=1999,
-    title_page='{"authors":[],"title":null,"for_title":"Example Book"}',title_page_version=?`).run(YEAR_SCAN_VERSION, TITLE_PAGE_SCAN_VERSION);
+    title_page='{"authors":[],"title":null,"for_title":"Example Book"}',title_page_version=?,
+    paper_ids='{"dois":[],"arxiv":[]}',paper_ids_version=?`).run(YEAR_SCAN_VERSION, TITLE_PAGE_SCAN_VERSION, PAPER_SCAN_VERSION);
   const legacy = db.prepare("SELECT * FROM books WHERE id='legacy'").get();
   refreshDerivedMetadata(db, "author-year-word");
   expect(db.prepare("SELECT printed_year FROM books WHERE id='logical'").pluck().get()).toBe(2016);

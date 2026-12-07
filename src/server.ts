@@ -51,7 +51,8 @@ import { publishSnapshot } from "./public/snapshot.js";
 import { FAVICON_PATHS, favicon } from "./web/favicon.js";
 import { coverBook, isPublicPath, renderPublic } from "./public/site.js";
 import { coverFile, coversDir } from "./public/covers.js";
-import { etagMatches, holdingsBooksResponse } from "./holdings.js";
+import { etagMatches, holdingsBookRows, holdingsBooksResponse } from "./holdings.js";
+import { paperCandidatesResponse, paperSignals } from "./papers.js";
 import { usePdfWorkers } from "./pdf-runner.js";
 import { anchorChanges, cslAnswer, deleteAnchor, storeAnchor, verifyPassage } from "./anchors.js";
 import { bookOutline, pinPageLabels } from "./printed-pages.js";
@@ -680,6 +681,23 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       if (etagMatches(req.headers["if-none-match"], etag)) res.writeHead(304, headers).end();
       else res.writeHead(200, headers).end(body);
     }
+    else if (req.method === "GET" && path === "/api/papers/candidates") {
+      const { body, etag } = paperCandidatesResponse(c, { excludeTags: config.excludeTags, zoteroLibrary: config.zotero?.library });
+      const headers = { "content-type": "application/json", "cache-control": "no-cache", etag };
+      if (etagMatches(req.headers["if-none-match"], etag)) res.writeHead(304, headers).end();
+      else res.writeHead(200, headers).end(body);
+    }
+    else if (req.method === "GET" && /^\/api\/papers\/candidates\/[^/]+\/file$/.test(path)) {
+      // The PDF of a current candidate only, for zotero-mcp to attach to the item papers-mcp files.
+      const uuid = decodeURIComponent(path.split("/")[4]);
+      const book = holdingsBookRows(c, config.excludeTags, "uuid = ?", uuid)[0];
+      const file = book && paperSignals(book) && book.file_path ? resolvePath(config.booksRoot, book.file_path) : null;
+      if (!file || !file.startsWith(resolvePath(config.booksRoot) + pathSep) || !fs.existsSync(file)) sendJson(res, 404, { error: "No paper candidate with that Calibre UUID." });
+      else {
+        res.writeHead(200, { "content-type": "application/pdf", "content-length": fs.statSync(file).size, "content-disposition": `attachment; filename="${uuid}.pdf"`, ...(book.sha256 ? { etag: `"${book.sha256}"` } : {}) });
+        fs.createReadStream(file).pipe(res);
+      }
+    }
     else if (req.method === "GET" && path === "/api/changes") {
       const p = url.searchParams;
       const text = (name: string) => p.get(name)?.trim() || undefined;
@@ -951,7 +969,7 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
       return;
     }
     // Feeds for the other LAN services: never through the tunnel, whoever signs in.
-    if (/^\/api\/(?:holdings\/|verify$|csl$|anchors(?:\/|$))/.test(url.pathname) && via !== "lan") {
+    if (/^\/api\/(?:holdings\/|papers\/|verify$|csl$|anchors(?:\/|$))/.test(url.pathname) && via !== "lan") {
       res.writeHead(403, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ error: "This feed is served on the LAN only." }));
       return;
     }

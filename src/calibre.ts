@@ -19,6 +19,9 @@ export interface BookMetadata {
   isbn: string | null;
   /** A citekey set by hand as Calibre identifier "citekey:<key>"; it overrides a pinned key. */
   citekey: string | null;
+  /** Calibre identifiers "doi:<doi>" and "arxiv:<id>", which mark a scholarly paper. */
+  doi: string | null;
+  arxiv: string | null;
   tags: string[];
   description: string | null;
 }
@@ -56,6 +59,8 @@ export function readCatalogue(libraryRoot: string): CatalogueEntry[] {
     const languages = listOf("SELECT l.book, g.lang_code AS value FROM books_languages_link l JOIN languages g ON g.id = l.lang_code ORDER BY l.item_order");
     const isbns = listOf("SELECT book, val AS value FROM identifiers WHERE type = 'isbn'");
     const citekeys = listOf("SELECT book, val AS value FROM identifiers WHERE type = 'citekey'");
+    const dois = listOf("SELECT book, val AS value FROM identifiers WHERE type = 'doi'");
+    const arxivs = listOf("SELECT book, val AS value FROM identifiers WHERE type = 'arxiv'");
     const comments = listOf("SELECT book, text AS value FROM comments");
     const formats = new Map<number, { format: string; name: string }[]>();
     for (const row of db.prepare("SELECT book, format, name FROM data").all() as { book: number; format: string; name: string }[]) {
@@ -84,6 +89,8 @@ export function readCatalogue(libraryRoot: string): CatalogueEntry[] {
           language: languages.get(b.id)?.[0] ?? null,
           isbn: isbns.get(b.id)?.[0] ?? null,
           citekey: citekeys.get(b.id)?.[0]?.trim().toLowerCase() || null,
+          doi: dois.get(b.id)?.[0]?.trim() || null,
+          arxiv: arxivs.get(b.id)?.[0]?.trim() || null,
           tags: tags.get(b.id) ?? [],
           description: comments.get(b.id)?.[0] ?? null,
         },
