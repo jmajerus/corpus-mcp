@@ -1,4 +1,5 @@
 import { page } from "./layout.js";
+import { WAITING_CSS, WAITING_JS } from "./waiting.js";
 
 /** /admin/books/<id>: one book's current state, with editors for its categories and citekey. */
 export const BOOK_HTML = page({
@@ -23,9 +24,10 @@ export const BOOK_HTML = page({
 .diff .add { background: var(--ok-bg); } .diff .del { background: var(--danger-bg); text-decoration: line-through; }
 .outline { max-height: 360px; overflow: auto; font-size: 0.86rem; margin: 0; padding-left: 0; list-style: none; }
 .outline li { padding: 1px 0; } .outline .pg { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 6px; }
-.desc { font-size: 0.9rem; margin: 8px 0 0; }`,
+.desc { font-size: 0.9rem; margin: 8px 0 0; }` + WAITING_CSS,
   body: `
 <p><a href="/admin/books">← Books</a></p>
+<div id="waiting" hidden></div>
 <div id="book"><p class="note">Loading…</p></div>`,
   script: `
 const id = decodeURIComponent(location.pathname.split("/").pop());
@@ -237,5 +239,6 @@ Promise.all([ME, VOCAB]).then(([me, labels]) => {
   list.innerHTML = [...labels].map(([tag, label]) => '<option value="' + esc(label) + '">' + esc(tag.split(".").pop()) + "</option>").join("");
   document.body.appendChild(list);
   load();
-});`,
+});
+showWaiting("waiting", id);` + WAITING_JS,
 });

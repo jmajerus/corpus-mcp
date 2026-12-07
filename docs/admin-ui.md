@@ -42,8 +42,8 @@ other services. They refresh every 30 seconds.
 
 - **Uses:** the services corpus-mcp is set up to use, read from the same
   settings it uses them by: Calibre-Web (`CORPUS_CALIBRE_WEB_URL`), the Zotero
-  API (`CORPUS_ZOTERO_API`), terminology-mcp (`CORPUS_TERMINOLOGY_URL`) and
-  quote-mcp (`CORPUS_QUOTE_MCP_URL`). Each is green when it answers, with its
+  API (`CORPUS_ZOTERO_API`), terminology-mcp (`CORPUS_TERMINOLOGY_URL`),
+  quote-mcp (`CORPUS_QUOTE_MCP_URL`) and holdings-mcp (`CORPUS_HOLDINGS_URL`). Each is green when it answers, with its
   response time; hover for the address and the setting. A service that's turned
   off isn't shown. The row ends with the running corpus-mcp version.
 - **Subscribers:** the other services subscribed to the terminology log (Concept
@@ -55,6 +55,14 @@ other services. They refresh every 30 seconds.
 - **Also:** anything else named in `CORPUS_NEIGHBORS` (`name=url;name=url`),
   probed like the services in the first row. It's empty by default, and the row
   is hidden then.
+
+**Waiting for corpus-mcp.** When holdings-mcp's checks have items that need a
+person here, a panel lists them below the service rows: what's wrong, the book
+(linked), and what to do on its page, such as confirming a Zotero item under
+Citekey › Zotero or pinning its citekey. A book's own page shows its items at
+the top. Items are dismissed on holdings-mcp's worklist, which the panel links
+to. The panel is hidden when nothing waits; if holdings-mcp can't be read, one
+line says so. The list is read at most once a minute.
 
 **Corpus cards.** Each number links to the books or page behind it:
 

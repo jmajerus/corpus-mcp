@@ -21,15 +21,17 @@ it("probes the services corpus-mcp is configured to use, from the settings it us
   const config = loadConfig({
     CORPUS_CALIBRE_WEB_URL: "http://books.lan:8083", CORPUS_TERMINOLOGY_URL: "http://terms.lan:8000/",
     CORPUS_QUOTE_MCP_URL: "http://quotes.lan:8000", CORPUS_ZOTERO_API: "http://zotero.lan:23119/api", CORPUS_ZOTERO_LIBRARY: "users/1",
+    CORPUS_HOLDINGS_URL: "http://holdings.lan:8000/",
   });
   expect(dependencyTargets(config)).toEqual([
     { name: "calibre-web", url: "http://books.lan:8083", setting: "CORPUS_CALIBRE_WEB_URL" },
     { name: "zotero", url: "http://zotero.lan:23119/api", setting: "CORPUS_ZOTERO_API" },
     { name: "terminology-mcp", url: "http://terms.lan:8000/", setting: "CORPUS_TERMINOLOGY_URL" },
     { name: "quote-mcp", url: "http://quotes.lan:8000/", setting: "CORPUS_QUOTE_MCP_URL" },
+    { name: "holdings-mcp", url: "http://holdings.lan:8000/", setting: "CORPUS_HOLDINGS_URL" },
   ]);
   // A service turned off isn't probed, and nothing else is listed unless CORPUS_NEIGHBORS names it.
-  const off = loadConfig({ CORPUS_TERMINOLOGY_URL: "off", CORPUS_QUOTE_MCP_URL: "off" });
+  const off = loadConfig({ CORPUS_TERMINOLOGY_URL: "off", CORPUS_QUOTE_MCP_URL: "off", CORPUS_HOLDINGS_URL: "off" });
   expect(dependencyTargets(off).map((t) => t.name)).toEqual(["calibre-web"]);
   expect(off.admin!.neighbors).toEqual([]);
   expect(loadConfig({ CORPUS_NEIGHBORS: "portal=http://portal.lan:8080/" }).admin!.neighbors).toEqual([{ name: "portal", url: "http://portal.lan:8080/" }]);

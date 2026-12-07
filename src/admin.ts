@@ -24,6 +24,7 @@ export function dependencyTargets(config: Config): ProbeTarget[] {
   if (config.zotero) out.push({ name: "zotero", url: config.zotero.apiBase, setting: "CORPUS_ZOTERO_API" });
   if (config.terminology) out.push({ name: "terminology-mcp", url: `${config.terminology.url}/`, setting: "CORPUS_TERMINOLOGY_URL" });
   if (config.admin?.quoteMcpUrl) out.push({ name: "quote-mcp", url: `${config.admin.quoteMcpUrl}/`, setting: "CORPUS_QUOTE_MCP_URL" });
+  if (config.admin?.holdingsUrl) out.push({ name: "holdings-mcp", url: `${config.admin.holdingsUrl}/`, setting: "CORPUS_HOLDINGS_URL" });
   return out;
 }
 
