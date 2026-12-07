@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS books (
   language TEXT,
   isbn TEXT,
   calibre_citekey TEXT,              -- Calibre identifier "citekey", set by hand
+  calibre_doi TEXT,                  -- Calibre identifier "doi"
+  calibre_arxiv TEXT,                -- Calibre identifier "arxiv"
   proposed_citekey TEXT,             -- the citekey rule applied to the metadata
   citekey_blockers TEXT NOT NULL DEFAULT '[]', -- JSON array of CitekeyBlocker
   printed_isbns TEXT,                -- JSON array of IsbnCandidate found in the text; null until scanned
@@ -31,6 +33,8 @@ CREATE TABLE IF NOT EXISTS books (
   printed_year INTEGER,              -- the year to cite from printed_years (src/years.ts printedYear), or null
   title_page TEXT,                   -- JSON TitlePageScan: author and title candidates (src/titlepage.ts); null until scanned
   title_page_version INTEGER,        -- TITLE_PAGE_SCAN_VERSION that produced title_page
+  paper_ids TEXT,                    -- JSON PaperIds: DOIs and arXiv ids printed on the first pages and the last (src/papers.ts); null until scanned
+  paper_ids_version INTEGER,         -- PAPER_SCAN_VERSION that produced paper_ids
   tags TEXT NOT NULL,                -- JSON array
   description TEXT,
   folder TEXT NOT NULL,              -- relative to the books root
@@ -136,6 +140,10 @@ export function openDatabase(dbPath: string, { readonly = false } = {}): DB {
 const ADDED_BOOK_COLUMNS: Record<string, string> = {
   author_sorts: "TEXT NOT NULL DEFAULT '[]'",
   calibre_citekey: "TEXT",
+  calibre_doi: "TEXT",
+  calibre_arxiv: "TEXT",
+  paper_ids: "TEXT",
+  paper_ids_version: "INTEGER",
   proposed_citekey: "TEXT",
   citekey_blockers: "TEXT NOT NULL DEFAULT '[]'",
   printed_isbns: "TEXT",

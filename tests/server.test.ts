@@ -380,6 +380,22 @@ it("shows holdings-mcp's items waiting for corpus-mcp, all of them or one book's
   named.resume();
 });
 
+it("lists paper candidates for papers-mcp with an ETag, and serves a candidate's PDF, on the LAN only", async () => {
+  const res = await fetch(`${base}/api/papers/candidates`);
+  const feed = await res.json();
+  expect(feed.version).toBe(1);
+  expect(feed.candidates.map((p: { book_id: string; signals: string[] }) => [p.book_id, p.signals])).toEqual([["main:1", ["no-isbn", "pages<=60"]]]);
+  const etag = res.headers.get("etag")!;
+  expect((await fetch(`${base}/api/papers/candidates`, { headers: { "if-none-match": etag } })).status).toBe(304);
+
+  const file = await fetch(`${base}/api/papers/candidates/uuid-1/file`);
+  expect([file.status, file.headers.get("content-type")]).toEqual([200, "application/pdf"]);
+  expect(Buffer.from(await file.arrayBuffer()).subarray(0, 5).toString()).toBe("%PDF-");
+  expect((await fetch(`${base}/api/papers/candidates/no-such-uuid/file`)).status).toBe(404);
+  const tunnelled = await fetch(`${base}/api/papers/candidates`, { headers: { Host: "public.example", "cf-ray": "test", "cf-access-jwt-assertion": token } });
+  expect(tunnelled.status).toBe(403);
+});
+
 it("accepts a team-signed token from any Access application at the HTTP boundary", async () => {
   const request = (path: string, assertion?: string) => fetch(base+path,{headers:{Host:"public.example","cf-ray":"test", ...(assertion ? {"cf-access-jwt-assertion":assertion} : {})}});
   expect((await request("/api/whoami")).status).toBe(401);
