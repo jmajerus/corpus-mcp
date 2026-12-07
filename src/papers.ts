@@ -30,11 +30,17 @@ const ARXIV = [
   /\barXiv:\s*([a-z-]+(?:\.[A-Z]{2})?\/\d{7})(?:v\d+)?/gi,
 ];
 
-/** A DOI as printed, without the sentence punctuation after it; a closing bracket stays when the DOI opened one. */
+/** A DOI as printed, without the sentence punctuation after it; a closing bracket stays when the DOI opened it. */
 function trimDoi(raw: string): string {
-  let doi = raw.replace(/[.,;:'"\]}]+$/, "");
-  while (doi.endsWith(")") && (doi.match(/\(/g)?.length ?? 0) < (doi.match(/\)/g)?.length ?? 0)) doi = doi.slice(0, -1).replace(/[.,;:]+$/, "");
-  return doi;
+  const pairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+  const count = (s: string, c: string) => s.split(c).length - 1;
+  let doi = raw;
+  for (;;) {
+    const last = doi.at(-1) ?? "";
+    if (/[.,;:'"]/.test(last)) doi = doi.slice(0, -1);
+    else if (pairs[last] && count(doi, pairs[last]) < count(doi, last)) doi = doi.slice(0, -1);
+    else return doi;
+  }
 }
 
 /** The DOIs and arXiv ids on these pages, each once (DOIs compared without case), at the first page it's on. */
@@ -93,7 +99,8 @@ export function paperSignals(b: BookRow): { signals: string[]; ids: PaperIds } |
     dois: [...(b.calibre_doi ? [{ doi: b.calibre_doi, page: null }] : []), ...scanned.dois.filter((d) => d.doi.toLowerCase() !== b.calibre_doi?.toLowerCase())],
     arxiv: [...(b.calibre_arxiv ? [{ id: b.calibre_arxiv, page: null }] : []), ...scanned.arxiv.filter((a) => a.id !== b.calibre_arxiv)],
   };
-  const noIsbn = !b.isbn && !printedIsbns(b).length;
+  // Only an ISBN whose check digit holds, as the candidate's isbns field reports it: a placeholder in Calibre isn't one.
+  const noIsbn = !(b.isbn && validIsbn(b.isbn)) && !printedIsbns(b).length;
   const short = !!b.page_count && b.page_count <= SHORT_PAGES;
   // Where a paper prints its own identifiers; one only on the last page is most likely a reference.
   const own = (page: number | null) => page !== null && page <= FIRST_PAGES;

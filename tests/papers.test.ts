@@ -16,6 +16,8 @@ it("finds DOIs and arXiv ids as printed, without the punctuation after them", ()
     { page_index: 0, text: "JAMA. 2012;308(24):2594-2604. doi:10.1001/jama.2012.87802. See (https://doi.org/10.1016/S0140-6736(12)61234-5)." },
     { page_index: 1, text: "Also DOI: 10.1001/JAMA.2012.87802, and arXiv:2401.01234v2 [cs.CL]; old style arXiv:hep-th/9901001." },
     { page_index: 9, text: "https://arxiv.org/abs/1706.03762 and 10.1234/xyz;" },
+    // Brackets that belong to the DOI stay; one that closes the sentence's goes.
+    { page_index: 2, text: "(see 10.1002/(SICI)1097-4571[1999]{x}) and [10.5555/abc]" },
     // A book's own DOI, built from its ISBN.
     { page_index: 2, text: "https://doi.org/10.1007/978-1-4842-4398-5" },
   ]);
@@ -23,6 +25,8 @@ it("finds DOIs and arXiv ids as printed, without the punctuation after them", ()
     { doi: "10.1001/jama.2012.87802", page: 1 },
     { doi: "10.1016/S0140-6736(12)61234-5", page: 1 },
     { doi: "10.1234/xyz", page: 10 },
+    { doi: "10.1002/(SICI)1097-4571[1999]{x}", page: 3 },
+    { doi: "10.5555/abc", page: 3 },
   ]);
   expect(ids.arxiv).toEqual([{ id: "2401.01234", page: 2 }, { id: "hep-th/9901001", page: 2 }, { id: "1706.03762", page: 10 }]);
 });
@@ -67,6 +71,12 @@ it("lists PDFs with a DOI or arXiv id, and short ones with no ISBN, saying why",
     ["main:6", ["doi-on-last-page", "no-isbn", "pages<=60"]],
   ]);
   expect(candidates[0]).toMatchObject({ calibre_uuid: "uuid-1", page_count: 80, dois: [{ doi: "10.1001/jama.2012.87802", page: 1 }], arxiv: [], isbns: [], zotero: null, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+});
+
+it("doesn't count an ISBN in Calibre whose check digit fails", () => {
+  c.db.prepare("UPDATE books SET isbn = '0-306-40615-3' WHERE id = 'main:3'").run();
+  expect(paperCandidates(c, { excludeTags: ["private"] }).candidates.find((p) => p.book_id === "main:3")).toMatchObject({ isbns: [], signals: ["no-isbn", "pages<=60"] });
+  c.db.prepare("UPDATE books SET isbn = NULL WHERE id = 'main:3'").run();
 });
 
 it("takes a Calibre DOI identifier as the record's own, ahead of the text's", () => {
