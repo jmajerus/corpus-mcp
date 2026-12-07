@@ -220,7 +220,8 @@ export type MatchKind = "calibre_uuid" | "isbn" | "confirmed";
 
 /** The live item an item was merged into, following merges of merges; the item itself when it was not merged. */
 function survivor(c: Corpus, key: string): MirrorItem | undefined {
-  const byReplaced = c.data.prepare("SELECT i.* FROM zotero_items i, json_each(i.replaces) r WHERE r.value = ? AND i.trashed = 0");
+  // Not the item itself: one merged more than once can list its own key among those it replaced.
+  const byReplaced = c.data.prepare("SELECT i.* FROM zotero_items i, json_each(i.replaces) r WHERE r.value = ? AND i.key <> r.value AND i.trashed = 0");
   const byKey = c.data.prepare("SELECT * FROM zotero_items WHERE key = ?");
   const seen = new Set<string>();
   for (let k = key; !seen.has(k); ) {

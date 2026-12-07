@@ -1272,7 +1272,11 @@ describe("zotero mirror", () => {
     put("GGGG7777", { title: "Networks (2nd printing)", extra: "Calibre UUID: uuid-1", citationKey: "author1986networks", deleted: 1 });
     put("MMMM0000", { title: "Networks", date: "1986", creators: [{ creatorType: "author", lastName: "Author" }], citationKey: "author1986networks",
       relations: { "dc:replaces": "http://zotero.org/users/1/items/GGGG7777" } });
+    // Merged more than once, so the kept item lists itself among those it replaced, as main:648's did.
+    put("ZZZZ1234", { title: "Weak Ties Revisited", extra: "Calibre UUID: uuid-5", citationKey: "one2001weak",
+      relations: { "dc:replaces": ["http://zotero.org/users/1/items/ZZZZ1234", "http://zotero.org/users/1/items/EEEE5555"] } });
     await syncZotero(c, zconfig);
+    expect(zoteroMatch(c, getBookRow("main:5")).match).toMatchObject({ key: "ZZZZ1234", matched_by: "calibre_uuid" });
     expect(zoteroMatch(c, getBookRow("main:2")).match).toMatchObject({ key: "KKKK9999", matched_by: "confirmed" });
     expect(zoteroMatch(c, getBookRow("main:1")).match).toMatchObject({ key: "MMMM0000", matched_by: "calibre_uuid" });
     // The pin stays; the kept item's different key is reported for a person.
