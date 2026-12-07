@@ -25,5 +25,5 @@ async function showWaiting(elementId, bookId) {
     " · " + esc(i.detail) + '<span class="do">' + esc(i.action) + "</span></li>";
   el.hidden = false;
   el.innerHTML = '<div class="card waiting"><h2>' + (bookId ? "Waiting on this book" : "Waiting for corpus-mcp (" + w.items.length + ")") + "</h2><ul>" +
-    w.items.map(line).join("") + '</ul><p class="note">From holdings-mcp\\'s checks. <a href="/admin/holdings-worklist">Dismiss or review them on holdings\\' worklist</a>.</p></div>';
+    w.items.map(line).join("") + '</ul><p class="note">From holdings-mcp. <a href="/admin/holdings-worklist">Dismiss or review them on holdings\\' worklist</a>.</p></div>';
 }`;

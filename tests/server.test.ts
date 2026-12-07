@@ -35,6 +35,11 @@ beforeAll(async () => {
   quoteMcp = http.createServer(async (req, res) => {
     const send = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (req.method === "GET" && req.url?.startsWith("/api/corpus/quotes?book=")) return send(200, { book: {}, quotes: quoteMcpQuotes });
+    // Standing in for holdings-mcp too: its worklist items waiting for corpus-mcp.
+    if (req.method === "GET" && req.url === "/api/worklist?owner=corpus-mcp") return send(200, { owner: "corpus-mcp", count: 2, items: [
+      { check: "likely-missed-matches", label: "Likely missed match", severity: "drift", ref: "calibre:x", detail: "Prints the ISBN of zotero:users/1/K68NNXCK.", target: { service: "corpus-mcp", id: "main:1" } },
+      { check: "one-work-per-exact-key", severity: "drift", ref: "citekey:x", detail: "Not a book here." },
+    ] });
     // The dashboard's probe of quote-mcp: any answer counts as up.
     if (req.method === "GET") return send(200, {});
     let raw = "";
@@ -51,7 +56,7 @@ beforeAll(async () => {
     citekeyPreset: "author-year-word", vocabularyPath: path.join(import.meta.dirname, "vocabulary.json"),
     admin: { calibreWebUrl:"http://calibre-web.localdomain:8083", access: { teamDomain: team }, neighbors: [], source: "x", sshKey: "x", refreshUnit: "x",
       refreshLog: path.join(root, "refresh.log"), syncStatus: path.join(root, "sync-status.json"),
-      quoteMcpUrl: `http://127.0.0.1:${(quoteMcp.address() as AddressInfo).port}` } };
+      quoteMcpUrl: `http://127.0.0.1:${(quoteMcp.address() as AddressInfo).port}`, holdingsUrl: `http://127.0.0.1:${(quoteMcp.address() as AddressInfo).port}` } };
   const db = openDatabase(config.dbPath);
   scanLibraries(config, db);
   db.close();
@@ -355,6 +360,24 @@ it("shows a book's quotes from quote-mcp in the reader, and saves selections the
     { headers: { host: "corpus-mcp.majerus.us", "cf-ray": "test", "x-forwarded-proto": "https", "cf-access-jwt-assertion": token } }, done));
   expect([tunnelled.statusCode, tunnelled.headers.location]).toEqual([302, "https://quote-mcp.majerus.us/admin/quotes"]);
   tunnelled.resume();
+});
+
+it("shows holdings-mcp's items waiting for corpus-mcp, all of them or one book's, and leads to holdings' worklist", async () => {
+  const all = await (await fetch(`${base}/api/admin/waiting`)).json();
+  expect(all.source).toBe("worklist");
+  expect(all.items.map((i: { check: string; book: { id: string } | null }) => [i.check, i.book?.id ?? null]))
+    .toEqual([["likely-missed-matches", "main:1"], ["one-work-per-exact-key", null]]);
+  expect(all.items[0]).toMatchObject({ label: "Likely missed match", zotero_key: "K68NNXCK", book: { title: "Networks" } });
+  const one = await (await fetch(`${base}/api/admin/waiting?book=main%3A1`)).json();
+  expect(one.items.map((i: { check: string }) => i.check)).toEqual(["likely-missed-matches"]);
+  expect((await (await fetch(`${base}/api/admin/waiting?book=main%3A9`)).json()).items).toEqual([]);
+  expect(await (await fetch(`${base}/admin`)).text()).toContain('id="waiting"');
+
+  const redirect = await fetch(`${base}/admin/holdings-worklist`, { redirect: "manual" });
+  expect([redirect.status, redirect.headers.get("location")]).toEqual([302, `http://127.0.0.1:${(quoteMcp.address() as AddressInfo).port}/worklist?owner=corpus-mcp`]);
+  const named = await new Promise<http.IncomingMessage>((done) => http.get(`${base}/admin/holdings-worklist`, { headers: { host: "corpus-mcp.localdomain:8000" } }, done));
+  expect([named.statusCode, named.headers.location]).toEqual([302, "http://holdings-mcp.localdomain:8000/worklist?owner=corpus-mcp"]);
+  named.resume();
 });
 
 it("accepts a team-signed token from any Access application at the HTTP boundary", async () => {
