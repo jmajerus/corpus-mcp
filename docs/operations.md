@@ -206,6 +206,13 @@ where they are. Removing a staged file on the Upload page (one, or Remove all st
 records its NAS path as left on the NAS, so the next batch does not stage it again;
 the Intake page's "Left on the NAS" list can offer it again.
 
+On the current setup the master directory is the Synology's `/volume1/Calibre/upload-book`, through the
+Proxmox NFS storage `CorpusIntake` and a read-only bind into the Corpus container
+(`mp0: /mnt/pve/CorpusIntake/upload-book,mp=/mnt/corpus-intake,ro=1`), with `CORPUS_INTAKE_ROOT=/mnt/corpus-intake`.
+Its sibling `upload-paper` is papers-mcp's intake: files there are papers by the owner's say-so, and corpus-mcp
+never sees them. Files in `upload-book` are books by the same say-so. The folder was `upload` until 2026-12-07;
+it was renamed in place, so every ledger path stayed the same.
+
 If the container cannot see the share, a later step can mount it read-only on the
 Calibre host and add a forced command that only walks that one root. Copying the
 tree over SSH into the staging area is not viable.
