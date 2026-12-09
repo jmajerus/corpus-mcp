@@ -36,7 +36,7 @@ export const PUBLIC_WORDS = {
   private: "private",
   leaves: "leaves at the next build",
   promoted: "promoted",
-  joins: "promoted: joins at the next build",
+  joins: "joins at the next build",
   unknown: "public? not known",
   noQuotes: "the public site shows no quotes' words",
 } as const;
@@ -58,5 +58,5 @@ export function publicLabel(pub: QuotePublic | null | undefined, site?: PublicSi
   const why = pub.held == null ? null : (Object.prototype.hasOwnProperty.call(held, pub.held) ? held[pub.held] : String(pub.held));
   // shown is the site as last built; held is quote-mcp's reason now. When they differ, the next build settles it.
   if (pub.shown) return { text: why ? "public · leaves at the next build: " + why : pub.promoted ? "public · promoted" : "public", isPublic: true };
-  return { text: "private · " + (why ?? "promoted: joins at the next build"), isPublic: false };
+  return { text: "private · " + (why ?? (pub.promoted ? "promoted: " : "") + "joins at the next build"), isPublic: false };
 }

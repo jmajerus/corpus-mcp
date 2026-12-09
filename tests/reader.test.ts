@@ -38,7 +38,8 @@ it("labels a quote's place on the public site in the suite's words", () => {
   expect(t({ shown: true, held: null, promoted: true }, "quotes")).toEqual({ text: "public · promoted", isPublic: true });
   expect(t({ shown: true, held: "tagged" }, "quotes")).toEqual({ text: "public · leaves at the next build: tagged private", isPublic: true });
   expect(t({ shown: false, held: "unparsed" }, "quotes")).toEqual({ text: "private · couldn't be read", isPublic: false });
-  expect(t({ shown: false, held: null }, "quotes")).toEqual({ text: "private · promoted: joins at the next build", isPublic: false });
+  expect(t({ shown: false, held: null, promoted: true }, "quotes")).toEqual({ text: "private · promoted: joins at the next build", isPublic: false });
+  expect(t({ shown: false, held: null }, "quotes")).toEqual({ text: "private · joins at the next build", isPublic: false });
   expect(t({ shown: false, held: "embargoed" }, "quotes").text).toBe("private · embargoed");
   expect(t(undefined, "quotes")).toEqual({ text: "public? not known", isPublic: false });
   expect(t({ shown: true, held: null }, "none")).toEqual({ text: "private · the public site shows no quotes' words", isPublic: false });
@@ -46,6 +47,7 @@ it("labels a quote's place on the public site in the suite's words", () => {
   // The function's own copy of the words (its source goes to the page alone) matches the exported ones.
   for (const [held, words] of Object.entries(HELD_LABELS)) expect(t({ shown: false, held }, "quotes").text).toBe(`${PUBLIC_WORDS.private} · ${words}`);
   expect(t({ shown: false, held: null }).text).toBe(`${PUBLIC_WORDS.private} · ${PUBLIC_WORDS.joins}`);
+  expect(t({ shown: false, held: null, promoted: true }).text).toBe(`${PUBLIC_WORDS.private} · ${PUBLIC_WORDS.promoted}: ${PUBLIC_WORDS.joins}`);
   expect(t(null).text).toBe(PUBLIC_WORDS.unknown);
   expect(t(null, "catalogue").text).toBe(`${PUBLIC_WORDS.private} · ${PUBLIC_WORDS.noQuotes}`);
 });

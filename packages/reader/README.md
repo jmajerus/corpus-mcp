@@ -76,7 +76,7 @@ every page of the suite says it the same way:
 | shown, `held` null | public (· promoted, when `promoted`) |
 | shown, `held` set | public · leaves at the next build: *reason* |
 | not shown, `held` set | private · *reason* |
-| not shown, `held` null | private · promoted: joins at the next build |
+| not shown, `held` null | private · joins at the next build, or private · promoted: joins at the next build when `promoted` |
 
 The reasons are `HELD_LABELS` (`tagged` "tagged private", `agent` "saved by an agent", `fragment` "part of
 a sentence", `unchecked` "not yet checked", `note` "a note: the site doesn't share notes", `unparsed`
