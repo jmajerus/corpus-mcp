@@ -9,3 +9,6 @@ drafts
 worker/.wrangler/
 worker/.dev.vars
 __pycache__/
+
+# Personal Kindle library exports (tools/kindle-missing.py input)
+kindle-library*.csv

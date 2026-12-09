@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which Kindle books are missing from the Calibre libraries? Read-only; standard library only.
 
-    python3 tools/kindle-missing.py KINDLE.csv LIBRARY [LIBRARY ...] [--out DIR] [--skip-origin VALUE ...]
+    python3 tools/kindle-missing.py KINDLE.csv LIBRARY [LIBRARY ...] [--out DIR] [--skip-origin VALUE ...] [--skip-type VALUE ...]
 
 KINDLE.csv is a list of Kindle books with a header row. The columns are found by name, so either of
 these works: the Cloud Reader export (asin, title, authors, origin, type) or a CSV from Amazon's
@@ -127,7 +127,7 @@ def column(header, *wants):
     return None
 
 
-def read_kindle(path, skip_origins):
+def read_kindle(path, skip_origins, skip_types):
     with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         header = reader.fieldnames or []
@@ -135,6 +135,7 @@ def read_kindle(path, skip_origins):
         title_col = column(header, "title", "product name")
         author_col = column(header, "author")
         origin_col = column(header, "origin")
+        type_col = column(header, "type")
         if not asin_col or not title_col:
             sys.exit(f"{path}: needs an ASIN column and a title column; the header is {header}")
         rows, origins, skipped = {}, collections.Counter(), 0
@@ -144,7 +145,8 @@ def read_kindle(path, skip_origins):
             if not asin and not title:
                 continue
             origin = (row.get(origin_col) or "").strip() if origin_col else ""
-            if origin in skip_origins:
+            kind = (row.get(type_col) or "").strip() if type_col else ""
+            if origin in skip_origins or kind in skip_types:
                 skipped += 1
                 continue
             key = asin or f"title:{normal(title)}"
@@ -195,9 +197,11 @@ def main():
     ap.add_argument("--out", default=".", help="folder for the three result CSVs (default: here)")
     ap.add_argument("--skip-origin", action="append", default=[], metavar="VALUE",
                     help="leave out Kindle rows with this origin (e.g. KINDLE_UNLIMITED); repeatable")
+    ap.add_argument("--skip-type", action="append", default=[], metavar="VALUE",
+                    help="leave out Kindle rows with this type (e.g. EBOOK_SAMPLE); repeatable")
     args = ap.parse_args()
 
-    kindle, origins, skipped = read_kindle(args.kindle_csv, set(args.skip_origin))
+    kindle, origins, skipped = read_kindle(args.kindle_csv, set(args.skip_origin), set(args.skip_type))
     books = []
     for db in find_databases(args.libraries):
         lib = read_library(db)
@@ -229,7 +233,7 @@ def main():
             w.writeheader()
             w.writerows(rows)
 
-    print(f"Kindle books: {len(kindle)}" + (f" ({skipped} rows skipped by origin)" if skipped else ""))
+    print(f"Kindle books: {len(kindle)}" + (f" ({skipped} rows skipped by origin or type)" if skipped else ""))
     print("  by origin: " + ", ".join(f"{o} {n}" for o, n in origins.most_common()))
     hows = collections.Counter(r["match"] for r in results["matched"])
     print(f"  matched:   {len(results['matched'])} (" + ", ".join(f"{h} {n}" for h, n in hows.most_common()) + ")")
