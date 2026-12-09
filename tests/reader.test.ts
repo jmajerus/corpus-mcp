@@ -48,6 +48,11 @@ it("labels a quote's place on the public site in the suite's words", () => {
   for (const [held, words] of Object.entries(HELD_LABELS)) expect(t({ shown: false, held }, "quotes").text).toBe(`${PUBLIC_WORDS.private} · ${words}`);
   expect(t({ shown: false, held: null }).text).toBe(`${PUBLIC_WORDS.private} · ${PUBLIC_WORDS.joins}`);
   expect(t({ shown: false, held: null, promoted: true }).text).toBe(`${PUBLIC_WORDS.private} · ${PUBLIC_WORDS.promoted}: ${PUBLIC_WORDS.joins}`);
+  expect(t({ shown: true, held: null }).text).toBe(PUBLIC_WORDS.public);
+  expect(t({ shown: true, held: null, promoted: true }).text).toBe(`${PUBLIC_WORDS.public} · ${PUBLIC_WORDS.promoted}`);
+  for (const [held, words] of Object.entries(HELD_LABELS)) {
+    expect(t({ shown: true, held }).text).toBe(`${PUBLIC_WORDS.public} · ${PUBLIC_WORDS.leaves}: ${words}`);
+  }
   expect(t(null).text).toBe(PUBLIC_WORDS.unknown);
   expect(t(null, "catalogue").text).toBe(`${PUBLIC_WORDS.private} · ${PUBLIC_WORDS.noQuotes}`);
 });
