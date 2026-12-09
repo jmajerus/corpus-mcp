@@ -290,6 +290,39 @@ it("drops the staged upload when the NAS file changes, then records the new byte
   expect(after.staged_id).toBeNull();
 });
 
+it("says which files are new or changed since the last scan", async () => {
+  fs.writeFileSync(path.join(intake, "Copy.pdf"), indexedPdf);
+  fs.writeFileSync(path.join(intake, "Partial.pdf"), makePdf({ pages: [["Half written"]] }));
+  let out = "";
+  let summary = await scanIntake(c, config, text => { out += text; });
+  expect(summary.added.candidate).toBe(1);
+  expect(summary.added.present).toBe(1);
+  expect(out).toContain("New since the last scan: 2 (1 to review, 1 already in the library).");
+
+  out = "";
+  summary = await scanIntake(c, config, text => { out += text; });
+  expect(Object.values(summary.added).every(n => n === 0)).toBe(true);
+  expect(out).toContain("No new or changed files since the last scan.");
+
+  fs.writeFileSync(path.join(intake, "Partial.pdf"), makePdf({ pages: [["Half written", "and now finished"]] }));
+  fs.utimesSync(path.join(intake, "Partial.pdf"), new Date(), new Date(Date.now() + 5000));
+  fs.writeFileSync(path.join(intake, "Later.pdf"), makePdf({ pages: [["Arrived after the first scan"]] }));
+  out = "";
+  summary = await scanIntake(c, config, text => { out += text; });
+  expect(summary.changed.candidate).toBe(1);
+  expect(out).toContain("New since the last scan: 1 (1 to review). Changed since the last scan: 1 (1 to review).");
+});
+
+it("counts staged files in the scan summary", async () => {
+  fs.writeFileSync(path.join(intake, "Waiting.pdf"), makePdf({ pages: [["Staged before the rescan"]] }));
+  await scanIntake(c, config, () => {});
+  stageIntakeBatch(c, config, "me@example.com");
+  let out = "";
+  await scanIntake(c, config, text => { out += text; });
+  expect(out).toContain("1 staged on the Upload page");
+  expect(out).toContain("No new or changed files since the last scan.");
+});
+
 it("marks a file that disappeared as absent and leaves it out of the ready list", async () => {
   fs.writeFileSync(path.join(intake, "Keep.pdf"), makePdf({ pages: [["Still on the NAS"]] }));
   fs.writeFileSync(path.join(intake, "Gone.pdf"), makePdf({ pages: [["Removed before the next scan"]] }));

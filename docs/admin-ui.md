@@ -425,6 +425,14 @@ EPUB and MOBI headers are read so the list can show a title. PDF title pages are
 left for the Upload page, which is where ISBN, title, and author matching decides
 add format or add book.
 
+The scan job's log ends with the totals by status, including files already
+**staged on the Upload page**, and a line saying what changed since the previous
+scan: how many files are new and how many changed (size or modification time),
+each by the status they got, or "No new or changed files since the last scan." A
+file that was staged earlier is not new on a rescan; it waits on the Upload page.
+A file still being copied to the NAS during a scan is checked again on the next
+scan and counts as changed there.
+
 **Stage next batch** copies ready files into the Upload staging area until this
 batch reaches what one preview can hold (250 MB), and until the staging area
 holds 100 files or 500 MB. Folder names become suggested tags (generic names such as

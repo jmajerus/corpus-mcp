@@ -339,6 +339,36 @@ export interface IntakeScanSummary {
   outside: number;
   unreadable: number;
   counts: Record<IntakeStatus, number>;
+  /** Files the ledger had not seen (or had marked absent), by the status this scan gave them. */
+  added: Record<IntakeStatus, number>;
+  /** Files whose size or modification time changed since the last scan, so they were checked again. */
+  changed: Record<IntakeStatus, number>;
+}
+
+const SINCE_LABELS: Partial<Record<IntakeStatus, string>> = {
+  candidate: "to review",
+  present: "already in the library",
+  problem: "damaged or blocked",
+  too_large: "too large",
+};
+
+/** "21 (20 to review, 1 already in the library)" for the new-since-last-scan line. */
+function sinceCounts(counts: Record<IntakeStatus, number>): string {
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const parts = (Object.keys(SINCE_LABELS) as IntakeStatus[])
+    .filter(status => counts[status])
+    .map(status => `${counts[status]} ${SINCE_LABELS[status]}`);
+  return `${total} (${parts.join(", ")})`;
+}
+
+/** The scan job's line saying what is new or changed since the previous scan. */
+export function sinceLastScanLine(added: Record<IntakeStatus, number>, changed: Record<IntakeStatus, number>): string {
+  const sum = (counts: Record<IntakeStatus, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
+  if (!sum(added) && !sum(changed)) return "No new or changed files since the last scan.\n";
+  return [
+    sum(added) ? `New since the last scan: ${sinceCounts(added)}.` : "",
+    sum(changed) ? `Changed since the last scan: ${sinceCounts(changed)}.` : "",
+  ].filter(Boolean).join(" ") + "\n";
 }
 
 /** Hash ebook files under the intake root and record which bytes are already indexed. Does not copy or add anything. */
@@ -365,6 +395,8 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
     const now = () => new Date().toISOString();
     let unchanged = 0;
     let seen = 0;
+    const added = emptyCounts();
+    const changed = emptyCounts();
     const seenPaths = new Set<string>();
     for (const file of walked.files) {
       seen++;
@@ -395,6 +427,7 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
       } else {
         const current = currentRow.get(file.rel) as { status: IntakeStatus; staged_id: string | null } | undefined;
         if (current?.status === "staged" && current.staged_id) removeStagedUpload(config, current.staged_id);
+        const since = !row || row.status === "absent" ? added : changed;
         try {
           const classified = await classifyFile(file, byHash);
           upsert.run({
@@ -410,6 +443,7 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
             book_id: classified.book_id,
             seen_at: now(),
           });
+          since[classified.status]++;
           if (classified.status === "problem" || classified.status === "too_large") {
             log(`${classified.status === "too_large" ? "too large" : "problem"}  ${file.rel}${classified.problem ? `: ${classified.problem}` : ""}\n`);
           }
@@ -419,6 +453,7 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
             title: filenameTitle(path.posix.basename(file.rel), file.ext), authors: "[]",
             problem: (error as Error).message, staged_id: null, book_id: null, seen_at: now(),
           });
+          since.problem++;
           log(`problem  ${file.rel}: ${(error as Error).message}\n`);
         }
       }
@@ -437,12 +472,14 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
       counts[row.status] = row.n;
     }
     log(`Scanned ${seen} ebook files (${unchanged} unchanged). ` +
-      `${counts.present} already in the library, ${counts.candidate} to review, ${counts.problem} damaged or blocked, ${counts.too_large} too large` +
+      `${counts.present} already in the library, ${counts.candidate} to review, ${counts.staged} staged on the Upload page, ` +
+      `${counts.problem} damaged or blocked, ${counts.too_large} too large` +
       (missing ? `, ${missing} no longer on the NAS` : "") + ". " +
       (walked.outside ? `Ignored ${walked.outside} symlink${walked.outside === 1 ? "" : "s"} that left the mount. ` : "") +
       (walked.unreadable ? `${walked.unreadable} path${walked.unreadable === 1 ? "" : "s"} could not be read. ` : "") +
       `Nothing was copied.\n`);
-    return { root, seen, unchanged, outside: walked.outside, unreadable: walked.unreadable, counts };
+    log(sinceLastScanLine(added, changed));
+    return { root, seen, unchanged, outside: walked.outside, unreadable: walked.unreadable, counts, added, changed };
   } finally {
     c.intakePaused = previousPause;
   }
