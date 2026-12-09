@@ -1,4 +1,5 @@
 import type { BookRow } from "./tools.js";
+import type { PublicSite, QuotePublic } from "@jmajerus/reader";
 import { type DataStore, aliasesOf } from "./data.js";
 
 /**
@@ -11,10 +12,12 @@ import { type DataStore, aliasesOf } from "./data.js";
 export interface ReaderQuote {
   id: number; start_page: number; start_offset: number; end_page: number; end_offset: number;
   comment: string | null; tags: string[]; flags: string[]; admin_path: string;
+  /** Whether quote-mcp's public site shows it; absent when quote-mcp doesn't say. */
+  public?: QuotePublic;
 }
 
 interface QuoteMcpQuote {
-  id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string;
+  id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string; public?: QuotePublic;
   anchor: { sha256: string | null; start_page: number; start_offset: number; end_page: number; end_offset: number; text?: string } | null;
 }
 
@@ -38,13 +41,15 @@ async function call(base: string, method: "GET" | "POST", path: string, body?: u
  * anchored on an earlier file (its sha differs) has offsets that no longer fit, so it isn't highlighted.
  * tags are those on all the book's quotes, for the save bar's suggestions.
  */
-export async function readerQuotes(base: string, book: BookRow, from: number, to: number, data?: DataStore): Promise<{ quotes: ReaderQuote[]; tags: string[] }> {
+export async function readerQuotes(base: string, book: BookRow, from: number, to: number, data?: DataStore): Promise<{ quotes: ReaderQuote[]; tags: string[]; public_site?: PublicSite }> {
   // quote-mcp lists a quote under the UUID it was checked against: this record's, and those merged into it.
   const keys = [book.uuid ?? book.id, ...(data && book.uuid ? aliasesOf(data, book.uuid) : [])];
   const byId = new Map<number, QuoteMcpQuote>();
+  let site: PublicSite | undefined;
   for (const key of keys) {
     const r = await call(base, "GET", `/api/corpus/quotes?book=${encodeURIComponent(key)}`);
     if (r.status !== 200) throw new QuoteMcpError(`quote-mcp answered ${r.status} for this book's quotes.`);
+    if (["quotes", "catalogue", "none"].includes(r.body.public_site as string)) site = r.body.public_site as PublicSite;
     for (const q of r.body.quotes as QuoteMcpQuote[]) if (!byId.has(q.id)) byId.set(q.id, q);
   }
   const all = [...byId.values()];
@@ -61,11 +66,11 @@ export async function readerQuotes(base: string, book: BookRow, from: number, to
       return current.status === "verified" && (["sha256", "start_page", "start_offset", "end_page", "end_offset"] as const)
         .every((key) => current[key] === q.anchor![key]) && (q.anchor.text === undefined || current.text === q.anchor.text);
     })
-    .map(({ id, anchor: a, comment, tags, flags, admin_path }) => ({
+    .map(({ id, anchor: a, comment, tags, flags, admin_path, public: pub }) => ({
       id, start_page: a!.start_page + 1, start_offset: a!.start_offset, end_page: a!.end_page + 1, end_offset: a!.end_offset,
-      comment, tags, flags, admin_path,
+      comment, tags, flags, admin_path, ...(pub && typeof pub.shown === "boolean" ? { public: pub } : {}),
     }));
-  return { quotes, tags };
+  return { quotes, tags, ...(site ? { public_site: site } : {}) };
 }
 
 export interface ReaderSave { text: string; page?: number; comment?: string; tags?: string[]; request_id?: string }

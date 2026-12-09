@@ -13,7 +13,7 @@ const PAGES: ReaderPagesResponse = {
   quotes: [{ id: 7, start_page: 1, start_offset: 0, end_page: 1, end_offset: 5, comment: null, tags: [] }],
 };
 
-async function mount(answers: ReaderSaveResponse[]) {
+async function mount(answers: ReaderSaveResponse[], pages: ReaderPagesResponse = PAGES) {
   const posts: ReaderSaveRequest[] = [];
   let loads = 0;
   const html = readerHtml({ path: "^/papers/([^/]+)/read$", pagesUrl: "/api/papers/{id}/pages", saveUrl: "/api/papers/{id}/quotes" });
@@ -22,7 +22,7 @@ async function mount(answers: ReaderSaveResponse[]) {
     beforeParse(window) {
       window.scrollTo = () => {};
       window.fetch = (async (url: string, init?: RequestInit) => {
-        const body = String(url).startsWith("/api/papers/p1/pages") ? (loads++, PAGES) : (posts.push(JSON.parse(String(init!.body))), answers.shift()!);
+        const body = String(url).startsWith("/api/papers/p1/pages") ? (loads++, pages) : (posts.push(JSON.parse(String(init!.body))), answers.shift()!);
         return { ok: true, status: 200, json: async () => body } as Response;
       }) as typeof fetch;
     },
@@ -85,4 +85,27 @@ it("gives a new selection a new request id", async () => {
   r.select(10, 16); await r.save();
   r.select(17, 20); await r.save();
   expect(r.posts[1].request_id).not.toBe(r.posts[0].request_id);
+});
+
+it("says on each highlight whether its quote is public, and outlines a public one", async () => {
+  const quote = PAGES.quotes[0];
+  const page = (quotes: ReaderPagesResponse["quotes"], site?: ReaderPagesResponse["public_site"]) =>
+    ({ ...PAGES, quotes, ...(site ? { public_site: site } : {}) });
+  const plain = await mount([]);
+  expect(plain.$("quote-7").title).toBe("Quote #7");
+  expect(plain.$("quote-7").className).toBe("");
+
+  const shown = await mount([], page([{ ...quote, public: { shown: true, held: null } }], "quotes"));
+  expect(shown.$("quote-7").title).toBe("Quote #7 · public");
+  expect(shown.$("quote-7").className).toBe("rd-public");
+
+  const two = { ...quote, id: 9, start_offset: 9, end_offset: 14 };
+  const mixed = await mount([], page([{ ...quote, public: { shown: false, held: "agent" } }, two]));
+  expect(mixed.$("quote-7").title).toBe("Quote #7 · private · saved by an agent");
+  expect(mixed.$("quote-9").title).toBe("Quote #9 · public? not known");
+  expect(mixed.$("quote-9").className).toBe("");
+
+  const off = await mount([], page([{ ...quote, public: { shown: true, held: null } }], "catalogue"));
+  expect(off.$("quote-7").title).toBe("Quote #7 · private · the public site shows no quotes' words");
+  expect(off.$("quote-7").className).toBe("");
 });

@@ -4,9 +4,11 @@
  * written (TypeScript's types are all the compiler removes at this target). It runs inside its own
  * function scope, so it can't clash with the host page's scripts.
  */
+import type { publicLabel as PublicLabel } from "./public.js";
 import type { ClientConfig, ReaderPagesResponse, ReaderQuote, ReaderSaveResponse } from "./types.js";
 
-export function readerClient(cfg: ClientConfig): void {
+/** publicLabel comes in as an argument (its own source on the page), since this function can't import. */
+export function readerClient(cfg: ClientConfig, publicLabel: typeof PublicLabel): void {
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById("rd-" + id) as T;
   const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
   // Ids written readably in links (main:649, @key), as corpus-mcp writes them.
@@ -43,8 +45,12 @@ export function readerClient(cfg: ClientConfig): void {
 
   function highlighted(p: ReaderPagesResponse["pages"][number]) {
     // Saved quotes on this page, cut from the stored text by their offsets.
+    // Whether each quote is public, once the host reports it for any quote or the site.
+    const reportsPublic = data.public_site !== undefined || data.quotes.some((q) => q.public !== undefined);
     const ranges = data.quotes.map((q) => ({
-      q, title: [say(L.quote, { id: q.id }), q.comment, q.tags.join(", ")].filter(Boolean).join(" · "),
+      q, pub: reportsPublic ? publicLabel(q.public, data.public_site) : null,
+    })).map(({ q, pub }) => ({
+      q, pub, title: [say(L.quote, { id: q.id }), pub?.text, q.comment, q.tags.join(", ")].filter(Boolean).join(" · "),
       s: q.start_page === p.page ? q.start_offset : q.start_page < p.page ? 0 : null,
       e: q.end_page === p.page ? q.end_offset : q.end_page > p.page ? p.text.length : null,
     })).filter((r): r is typeof r & { s: number; e: number } => r.s !== null && r.e !== null && r.e > r.s).sort((a, b) => a.s - b.s);
@@ -52,7 +58,7 @@ export function readerClient(cfg: ClientConfig): void {
     for (const r of ranges) {
       if (r.s < at) continue;
       const href = quoteHref(r.q);
-      out += esc(p.text.slice(at, r.s)) + '<mark id="rd-quote-' + esc(r.q.id) + '"' + (href ? ' data-href="' + esc(href) + '"' : "") + ' title="' + esc(r.title) + '">' + esc(p.text.slice(r.s, r.e)) + "</mark>";
+      out += esc(p.text.slice(at, r.s)) + '<mark id="rd-quote-' + esc(r.q.id) + '"' + (r.pub?.isPublic ? ' class="rd-public"' : "") + (href ? ' data-href="' + esc(href) + '"' : "") + ' title="' + esc(r.title) + '">' + esc(p.text.slice(r.s, r.e)) + "</mark>";
       at = r.e;
     }
     return out + esc(p.text.slice(at));

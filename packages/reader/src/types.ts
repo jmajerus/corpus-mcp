@@ -1,3 +1,5 @@
+import type { PublicSite, QuotePublic } from "./public.js";
+
 /** A quote the Reader highlights: pages 1-based, offsets into the page's text as the pages response gives it. */
 export interface ReaderQuote {
   id: number | string;
@@ -5,6 +7,8 @@ export interface ReaderQuote {
   comment: string | null; tags: string[];
   /** Where a click on the highlight goes; else the quoteUrl option, else nowhere. */
   href?: string;
+  /** Whether quote-mcp's public site shows it (see publicLabel); absent when that isn't known. */
+  public?: QuotePublic;
   [extra: string]: unknown;
 }
 
@@ -26,6 +30,11 @@ export interface ReaderPagesResponse {
   quote_tags?: string[];
   /** Why quotes couldn't be shown, when they couldn't. */
   quotes_error?: string;
+  /**
+   * How much quote-mcp's public site shows. With this or any quote's `public`, each highlight says whether
+   * the quote is public, and a public one is outlined.
+   */
+  public_site?: PublicSite;
   [extra: string]: unknown;
 }
 

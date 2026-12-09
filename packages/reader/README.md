@@ -58,6 +58,34 @@ for repeated saves of one selection, so a retry saves once. The host checks the 
 as it would for an agent, and answers `{ saved: true, quote: { id }, warnings? }`, or
 `{ saved: false, already: true, quote }`, or `{ saved: false, reason, closest?: [{ page }] }`.
 
+## Public or private
+
+A quote can carry `public: { shown, held, promoted? }` from quote-mcp, and the response `public_site`
+(`"quotes"`, `"catalogue"` or `"none"`, how much quote-mcp's public site shows). When either is present,
+each highlight's title says whether its quote is public, and a public quote is outlined, so the words, not
+colour alone, carry it. A quote without `public` reads "public? not known"; with neither present, nothing
+is said.
+
+`publicLabel(public, site)` gives those words, `{ text, isPublic }`, for any page that lists quotes, so
+every page of the suite says it the same way:
+
+| State | Label |
+|---|---|
+| `site` other than `"quotes"` | private · the public site shows no quotes' words |
+| no `public` | public? not known |
+| shown, `held` null | public (· promoted, when `promoted`) |
+| shown, `held` set | public · leaves at the next build: *reason* |
+| not shown, `held` set | private · *reason* |
+| not shown, `held` null | private · joins at the next build, or private · promoted: joins at the next build when `promoted` |
+
+The reasons are `HELD_LABELS` (`tagged` "tagged private", `agent` "saved by an agent", `fragment` "part of
+a sentence", `unchecked` "not yet checked", `note` "a note: the site doesn't share notes", `unparsed`
+"couldn't be read"); any other value prints as it is. `PUBLIC_WORDS` holds the fixed words. (Since 1.1.0.)
+
+The package styles only the Reader's highlights. Hosts that list quotes style their own rows; the suite's
+convention is a faint tint on public rows as well as the words, `--public-bg`: `#f1f6fb` light, `#1f2a36`
+dark.
+
 Colours follow the host's CSS variables (`--surface`, `--border`, `--bar`, `--muted`, `--text`, `--bg`)
 when it has them; `readerHtml` sets its own, light and dark. Every element id starts with `rd-` (a saved
 quote's highlight is `rd-quote-<id>`, so `…/read?page=3#rd-quote-7` opens at it), and the code runs in its

@@ -1,7 +1,9 @@
 import { readerClient } from "./client.js";
+import { publicLabel } from "./public.js";
 import { type ClientConfig, DEFAULT_LABELS, type ReaderOptions } from "./types.js";
 
 export * from "./types.js";
+export * from "./public.js";
 
 /**
  * The Reader as parts for a host page's own frame: its CSS, body, and script. The page is the same for
@@ -47,7 +49,7 @@ export function readerParts(options: ReaderOptions): { title: string; css: strin
 <div id="rd-toast" class="rd-toast" role="status" aria-live="polite"></div>
 </div>`,
     // The options go in as JSON, with "<" escaped so no value can close the script element.
-    script: `(${readerClient.toString()})(${JSON.stringify(config).replace(/</g, "\\u003c")});`,
+    script: `(${readerClient.toString()})(${JSON.stringify(config).replace(/</g, "\\u003c")}, ${publicLabel.toString()});`,
   };
 }
 
@@ -96,6 +98,8 @@ const CSS = `
 .rd-text { white-space: pre-wrap; font-size: 1rem; line-height: 1.65; max-width: 72ch; }
 .rd mark { background: color-mix(in srgb, var(--bar, #2f6fdf) 22%, transparent); color: inherit; border-radius: 2px; }
 .rd mark[data-href] { cursor: pointer; }
+/* A quote on the public site: an outline beside the highlight, and the words in its title. */
+.rd mark.rd-public { outline: 1.5px solid color-mix(in srgb, var(--bar, #2f6fdf) 70%, transparent); outline-offset: 1px; }
 .rd-empty { text-align: center; color: var(--muted, #666); padding: 28px 0; }
 .rd-savebar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--surface, #fff); border-top: 1px solid var(--border, #ddd); box-shadow: 0 -4px 16px rgba(0,0,0,0.12); padding: 12px 16px; display: none; z-index: 5; }
 .rd-inner { max-width: 1200px; margin: 0 auto; display: grid; gap: 8px; }

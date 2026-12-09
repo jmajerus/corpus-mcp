@@ -38,7 +38,7 @@ beforeAll(async () => {
   const team = "https://team.example.com";
   quoteMcp = http.createServer(async (req, res) => {
     const send = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (req.method === "GET" && req.url?.startsWith("/api/corpus/quotes?book=")) return send(200, { book: {}, quotes: quoteMcpQuotes });
+    if (req.method === "GET" && req.url?.startsWith("/api/corpus/quotes?book=")) return send(200, { book: {}, quotes: quoteMcpQuotes, public_site: "quotes" });
     // Standing in for holdings-mcp too: its worklist items waiting for corpus-mcp.
     if (req.method === "GET" && req.url === "/api/worklist?owner=corpus-mcp") return send(200, { owner: "corpus-mcp", count: worklistItems.length, items: worklistItems });
     // The dashboard's probe of quote-mcp: any answer counts as up.
@@ -335,12 +335,14 @@ it("shows a book's quotes from quote-mcp in the reader, and saves selections the
   const { file } = await (await fetch(`${base}/api/books/main%3A1`)).json();
   const anchor = { sha256: file.sha256, start_page: 0, start_offset: 10, end_page: 0, end_offset: 33 };
   quoteMcpQuotes = [
-    { id: 7, comment: "why", tags: ["ties"], flags: [], admin_path: "/admin/quotes/7", anchor },
+    { id: 7, comment: "why", tags: ["ties"], flags: [], admin_path: "/admin/quotes/7", anchor, public: { shown: true, held: null, promoted: true } },
     { id: 8, comment: null, tags: ["lost"], flags: ["anchor_lost"], admin_path: "/admin/quotes/8", anchor: { ...anchor, sha256: "an-earlier-file" } },
   ];
   const reader = await (await fetch(`${base}/api/books/main%3A1/pages?start=1&count=2`)).json();
   expect(reader).toMatchObject({ book_id: "main:1", start: 1, end: 1 });
-  expect(reader.quotes).toEqual([{ id: 7, start_page: 1, start_offset: 10, end_page: 1, end_offset: 33, comment: "why", tags: ["ties"], flags: [], admin_path: "/admin/quotes/7" }]);
+  expect(reader.quotes).toEqual([{ id: 7, start_page: 1, start_offset: 10, end_page: 1, end_offset: 33, comment: "why", tags: ["ties"], flags: [], admin_path: "/admin/quotes/7",
+    public: { shown: true, held: null, promoted: true } }]);
+  expect(reader.public_site).toBe("quotes");
   // Suggestions come from all the book's quotes, highlighted or not.
   expect(reader.quote_tags).toEqual(["lost", "ties"]);
 
