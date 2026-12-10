@@ -194,8 +194,8 @@ and section. For EPUB and MOBI books the numbers are *locations*, reading
 positions rather than page numbers.
 
 The book's quotes, kept in quote-mcp, are highlighted; hover over one for its
-comment and tags. Click a highlight to open that quote in quote-mcp's admin
-pages, where it can be edited or deleted. A quote anchored on an earlier file of
+comment and tags. Click a highlight, then **Open**, to open that quote in quote-mcp's
+admin pages, where it can be edited or deleted (without sign-in, a click opens it directly). A quote anchored on an earlier file of
 the book isn't highlighted until its place is found in the new one.
 
 To save a quote:
@@ -210,6 +210,12 @@ against the book here. Small differences in quote marks, dashes, spacing, or
 case are fine, and the book's exact wording is stored. If the passage isn't
 found, nothing is saved, and the bar tells you which pages were closest.
 Pressing **Save** again for the same selection doesn't save it twice.
+
+To lengthen a saved quote, or trim it, click its highlight and choose **Adjust**.
+Drag the handle at either end, or use the arrow keys, then press **Save**. The new
+words are checked against the book, and the quote keeps its number, tags, and
+comment; quote-mcp's history keeps the words it had. A quote with marks added by
+hand (brackets, emphasis, an ellipsis) can't be adjusted, and the bar says so.
 
 ## Quotes
 

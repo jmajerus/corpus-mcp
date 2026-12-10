@@ -1,6 +1,6 @@
 {
   "name": "@jmajerus/reader",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A web reader for stored document text: pages with printed numbers, sections, highlighted quotes, and select-to-save, mounted on the host's own routes",
   "type": "module",
   "exports": {

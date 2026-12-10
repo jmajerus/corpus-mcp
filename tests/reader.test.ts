@@ -14,6 +14,15 @@ it("builds a read-only Reader without a save bar, and one with it when given a s
   for (const parts of [readOnly, saving]) expect(() => new Function(parts.script)).not.toThrow();
 });
 
+it("offers to move a quote's ends only where it can save, and is given an adjust URL", () => {
+  const base = { path: "^/x/([^/]+)$", pagesUrl: "/p/{id}" };
+  for (const o of [base, { ...base, saveUrl: "/s/{id}" }, { ...base, adjustUrl: "/s/{id}/{quote}" }]) expect(readerParts(o).body).not.toContain("rd-quotebar");
+  const parts = readerParts({ ...base, saveUrl: "/s/{id}", adjustUrl: "/s/{id}/{quote}", labels: { adjust: "Resize" } });
+  for (const id of ["rd-quotebar", "rd-hstart", "rd-hend"]) expect(parts.body).toContain(`id="${id}"`);
+  expect(parts.body).toContain(">Resize</button>");
+  expect(() => new Function(parts.script)).not.toThrow();
+});
+
 it("keeps option values from closing the script element", () => {
   const { script } = readerParts({ path: "^/x/([^/]+)$", pagesUrl: "/p/{id}", labels: { reader: "</script><b>" } });
   expect(script).not.toContain("</script>");
@@ -29,7 +38,7 @@ it("clamps the range a pages request asks for", () => {
 
 it("mounts on corpus-mcp's book routes, saving to quote-mcp", () => {
   expect(READER_HTML).toContain('id="rd-savebar"');
-  for (const url of ["/api/books/{id}/pages", "/api/books/{id}/quotes", "/api/whoami", "/admin/quotes/{quote}"]) expect(READER_HTML).toContain(JSON.stringify(url));
+  for (const url of ["/api/books/{id}/pages", "/api/books/{id}/quotes", "/api/books/{id}/quotes/{quote}", "/api/whoami", "/admin/quotes/{quote}"]) expect(READER_HTML).toContain(JSON.stringify(url));
 });
 
 it("labels a quote's place on the public site in the suite's words", () => {

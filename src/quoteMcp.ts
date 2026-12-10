@@ -1,5 +1,5 @@
 import type { BookRow } from "./tools.js";
-import type { PublicSite, QuotePublic } from "@jmajerus/reader";
+import type { PublicSite, QuotePublic, ReaderAdjustRequest } from "@jmajerus/reader";
 import { type DataStore, aliasesOf } from "./data.js";
 
 /**
@@ -14,10 +14,12 @@ export interface ReaderQuote {
   comment: string | null; tags: string[]; flags: string[]; admin_path: string;
   /** Whether quote-mcp's public site shows it; absent when quote-mcp doesn't say. */
   public?: QuotePublic;
+  /** Why its ends can't be moved, when they can't. */
+  not_adjustable?: string;
 }
 
 interface QuoteMcpQuote {
-  id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string; public?: QuotePublic;
+  id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string; public?: QuotePublic; not_adjustable?: string | null;
   anchor: { sha256: string | null; start_page: number; start_offset: number; end_page: number; end_offset: number; text?: string } | null;
 }
 
@@ -66,9 +68,9 @@ export async function readerQuotes(base: string, book: BookRow, from: number, to
       return current.status === "verified" && (["sha256", "start_page", "start_offset", "end_page", "end_offset"] as const)
         .every((key) => current[key] === q.anchor![key]) && (q.anchor.text === undefined || current.text === q.anchor.text);
     })
-    .map(({ id, anchor: a, comment, tags, flags, admin_path, public: pub }) => ({
+    .map(({ id, anchor: a, comment, tags, flags, admin_path, public: pub, not_adjustable }) => ({
       id, start_page: a!.start_page + 1, start_offset: a!.start_offset, end_page: a!.end_page + 1, end_offset: a!.end_offset,
-      comment, tags, flags, admin_path, ...(pub && typeof pub.shown === "boolean" ? { public: pub } : {}),
+      comment, tags, flags, admin_path, ...(pub && typeof pub.shown === "boolean" ? { public: pub } : {}), ...(not_adjustable ? { not_adjustable } : {}),
     }));
   return { quotes, tags, ...(site ? { public_site: site } : {}) };
 }
@@ -81,8 +83,18 @@ export interface ReaderSave { text: string; page?: number; comment?: string; tag
  * passages.
  */
 export async function saveReaderQuote(base: string, book: BookRow, save: ReaderSave, by: string) {
-  const r = await call(base, "POST", "/api/corpus/quotes", { work: book.uuid ?? book.id, ...save, by });
+  return readerAnswer(await call(base, "POST", "/api/corpus/quotes", { work: book.uuid ?? book.id, ...save, by }));
+}
+
+/** Moves the ends of one of the book's quotes to where the reader's handles were dragged, as the person moving them. */
+export async function adjustReaderQuote(base: string, quote: number, adjust: ReaderAdjustRequest, by: string) {
+  return readerAnswer(await call(base, "POST", `/api/corpus/quotes/${quote}/adjust`, { ...adjust, by }));
+}
+
+/** quote-mcp's answer to a save or an adjustment, as the page shows it. */
+function readerAnswer(r: { status: number; body: Record<string, unknown> }) {
   const b = r.body;
+  if (r.status === 200 && b.saved === true) return { saved: true, quote: b.quote, warnings: (b.warnings as string[] | undefined) ?? [] };
   if (r.status === 201) return { saved: true, quote: b.quote, warnings: (b.warnings as string[] | undefined) ?? [] };
   if (r.status === 200) return { saved: false, already: true, reason: (b.reason as string | undefined) ?? "Already saved.", quote: b.quote };
   if (r.status === 422) return { saved: false, reason: (b.message as string | undefined) ?? "Not found in the book.", closest: (b.closest as unknown[] | undefined) ?? [] };
