@@ -362,6 +362,11 @@ it("shows a book's quotes from quote-mcp in the reader, and saves selections the
   expect(saves.at(-1)).toEqual({ ...ends, by: "me@example.com" });
   expect(await (await asAdmin("/api/books/main%3A1/quotes/7", { ...ends, was: "stale" })).json()).toMatchObject({ saved: false, reason: "Quote 7 changed. Reload the page." });
   expect((await asAdmin("/api/books/main%3A1/quotes/7", { text: "x" })).status).toBe(400);
+  // Another book's quote can't be moved through this one's URL.
+  const before = saves.length;
+  const other = await asAdmin("/api/books/main%3A1/quotes/900", ends);
+  expect([other.status, (await other.json()).error]).toEqual([400, "Quote 900 isn't one of main:1's quotes."]);
+  expect(saves.length).toBe(before);
 
   // /admin/quotes opens quote-mcp's admin: on this host with quote-mcp's name, else at CORPUS_QUOTE_MCP_URL.
   const redirect = await fetch(`${base}/admin/quotes?work=x`, { redirect: "manual" });

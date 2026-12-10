@@ -66,8 +66,9 @@ With `saveUrl` and `adjustUrl`, clicking a highlight opens a bar with **Open** (
 puts a handle at each end of the quote, dragged by mouse or touch, or moved by the arrow keys, to the
 start or end of a word. Nothing is saved until **Save**, which posts `{ text, was, at, request_id }`: the
 words between the new ends, the words that were highlighted, and the new ends' place
-(`{ start_page, start_offset, end_page, end_offset }`, counted as a quote's are). The host checks them,
-and answers as it does a save. A quote whose `not_adjustable` gives a reason shows that instead of
+(`{ start_page, start_offset, end_page, end_offset }`, with pages and offsets counted as in the response's
+`quotes`). The host should check that the quote belongs to the document, then check the words, and answer
+as it does a save: `already: true` when the quote has those words, a retry's included. A quote whose `not_adjustable` gives a reason shows that instead of
 **Adjust**. (Since 1.2.0.)
 
 A page's `separator_before` is what joins its text to the page before, for a quote that crosses them; a

@@ -504,10 +504,10 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       const by = await writer();
       if (by === null) return;
       if (!admin.quoteMcpUrl) throw new ToolError("Moving a quote's ends needs quote-mcp (CORPUS_QUOTE_MCP_URL).");
-      getBook(c, decodeURIComponent(adjustPath[1]));
+      const book = getBook(c, decodeURIComponent(adjustPath[1]));
       const body = (await readJson(req)) as Partial<ReaderAdjustRequest>;
       if (!body.text || !body.was || !body.at) throw new ToolError("Send text, was, and at.");
-      sendJson(res, 200, await adjustReaderQuote(admin.quoteMcpUrl, Number(adjustPath[2]), { text: body.text, was: body.was, at: body.at, request_id: body.request_id ?? "" }, by));
+      sendJson(res, 200, await adjustReaderQuote(admin.quoteMcpUrl, book, Number(adjustPath[2]), { text: body.text, was: body.was, at: body.at, request_id: body.request_id ?? "" }, by, c.data));
     }
     else if (req.method === "GET" && /^\/admin\/jobs\/\d+$/.test(path)) html(JOB_HTML);
     else if (req.method === "GET" && path === "/api/duplicates") sendJson(res, 200, {

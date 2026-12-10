@@ -104,6 +104,7 @@ export interface ReaderLabels {
   dropsWords: string;
   notAdjustable: string;
   adjusted: string;
+  alreadyAdjusted: string;
 }
 
 export const DEFAULT_LABELS: ReaderLabels = {
@@ -144,6 +145,7 @@ export const DEFAULT_LABELS: ReaderLabels = {
   dropsWords: "This cuts words from the quote. A piece that already quotes them won't match it any more.",
   notAdjustable: "Its ends can't be moved: {reason}.",
   adjusted: "Saved quote #{id} with its new ends.",
+  alreadyAdjusted: "Quote #{id} already has these words.",
 };
 
 export interface ReaderOptions {

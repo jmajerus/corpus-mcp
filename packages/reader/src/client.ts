@@ -66,9 +66,9 @@ export function readerClient(cfg: ClientConfig, publicLabel: typeof PublicLabel)
     return out + esc(p.text.slice(at));
   }
 
-  async function load() {
+  async function load(count = cfg.pageSize) {
     try {
-      data = await request<ReaderPagesResponse>(fill(cfg.pagesUrl, { id }) + "?start=" + start + "&count=" + cfg.pageSize);
+      data = await request<ReaderPagesResponse>(fill(cfg.pagesUrl, { id }) + "?start=" + start + "&count=" + count);
     } catch (e) {
       $("pages").innerHTML = '<p class="rd-empty">' + esc((e as Error).message) + "</p>";
       return;
@@ -217,11 +217,11 @@ export function readerClient(cfg: ClientConfig, publicLabel: typeof PublicLabel)
     const find = () => data.quotes.find((x) => String(x.id) === id);
     let q = find();
     if (!q) return;
-    // A page on either side of it, so an end can be moved onto one.
+    // A page on either side of it, so an end can be moved onto one: more pages than usual, for a quote that fills them.
     if ((q.start_page <= data.start && data.start > 1) || (q.end_page >= data.end && data.end < data.page_count)) {
-      start = Math.max(1, q.start_page - (q.end_page - q.start_page + 1 < cfg.pageSize ? 1 : 0));
+      start = Math.max(1, q.start_page - 1);
       history.replaceState(null, "", location.pathname + location.search + "#rd-quote-" + id);
-      await load();
+      await load(Math.max(cfg.pageSize, q.end_page + 1 - start + 1));
       q = find();
     }
     if (!q || q.start_page < data.start || q.end_page > data.end || $("quotebar").style.display !== "block") return;
@@ -373,7 +373,8 @@ export function readerClient(cfg: ClientConfig, publicLabel: typeof PublicLabel)
       const out = await request<ReaderSaveResponse>(fill(cfg.adjustUrl, { id, quote: String(q.id) }), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       if (!out.saved && !out.already) throw new Error((out.reason ?? "") + (out.closest?.length ? " " + say(L.closest, { pages: out.closest.map((c) => c.page).join(", ") }) : ""));
       closeQuote();
-      toast(say(L.adjusted, { id: q.id }) + (out.warnings?.length ? " " + out.warnings.join(" ") : ""));
+      // "already": the quote had these words, or a retry's first try saved them.
+      toast(say(out.saved ? L.adjusted : L.alreadyAdjusted, { id: q.id }) + (out.warnings?.length ? " " + out.warnings.join(" ") : ""));
       history.replaceState(null, "", location.pathname + location.search + "#rd-quote-" + q.id);
       void load();
     } catch (e) {

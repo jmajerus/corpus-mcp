@@ -1,4 +1,4 @@
-import type { BookRow } from "./tools.js";
+import { type BookRow, ToolError } from "./tools.js";
 import type { PublicSite, QuotePublic, ReaderAdjustRequest } from "@jmajerus/reader";
 import { type DataStore, aliasesOf } from "./data.js";
 
@@ -38,12 +38,8 @@ async function call(base: string, method: "GET" | "POST", path: string, body?: u
   return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
 }
 
-/**
- * The book's quotes on stored pages from–to (0-based): those whose anchor is on this file of the book. One
- * anchored on an earlier file (its sha differs) has offsets that no longer fit, so it isn't highlighted.
- * tags are those on all the book's quotes, for the save bar's suggestions.
- */
-export async function readerQuotes(base: string, book: BookRow, from: number, to: number, data?: DataStore): Promise<{ quotes: ReaderQuote[]; tags: string[]; public_site?: PublicSite }> {
+/** Every quote quote-mcp has checked against the book, by id, and how much its public site shows. */
+async function bookQuotes(base: string, book: BookRow, data?: DataStore): Promise<{ byId: Map<number, QuoteMcpQuote>; site?: PublicSite }> {
   // quote-mcp lists a quote under the UUID it was checked against: this record's, and those merged into it.
   const keys = [book.uuid ?? book.id, ...(data && book.uuid ? aliasesOf(data, book.uuid) : [])];
   const byId = new Map<number, QuoteMcpQuote>();
@@ -54,6 +50,16 @@ export async function readerQuotes(base: string, book: BookRow, from: number, to
     if (["quotes", "catalogue", "none"].includes(r.body.public_site as string)) site = r.body.public_site as PublicSite;
     for (const q of r.body.quotes as QuoteMcpQuote[]) if (!byId.has(q.id)) byId.set(q.id, q);
   }
+  return { byId, site };
+}
+
+/**
+ * The book's quotes on stored pages from–to (0-based): those whose anchor is on this file of the book. One
+ * anchored on an earlier file (its sha differs) has offsets that no longer fit, so it isn't highlighted.
+ * tags are those on all the book's quotes, for the save bar's suggestions.
+ */
+export async function readerQuotes(base: string, book: BookRow, from: number, to: number, data?: DataStore): Promise<{ quotes: ReaderQuote[]; tags: string[]; public_site?: PublicSite }> {
+  const { byId, site } = await bookQuotes(base, book, data);
   const all = [...byId.values()];
   const tags = [...new Set(all.flatMap((q) => q.tags))].sort((a, b) => a.localeCompare(b));
   const sourceStructured = book.format === "epub" && (book.extractor_version ?? 1) >= 2;
@@ -86,8 +92,12 @@ export async function saveReaderQuote(base: string, book: BookRow, save: ReaderS
   return readerAnswer(await call(base, "POST", "/api/corpus/quotes", { work: book.uuid ?? book.id, ...save, by }));
 }
 
-/** Moves the ends of one of the book's quotes to where the reader's handles were dragged, as the person moving them. */
-export async function adjustReaderQuote(base: string, quote: number, adjust: ReaderAdjustRequest, by: string) {
+/**
+ * Moves the ends of one of the book's quotes to where the reader's handles were dragged, as the person moving them.
+ * quote-mcp goes by the quote's number alone, so a quote of another book is refused here.
+ */
+export async function adjustReaderQuote(base: string, book: BookRow, quote: number, adjust: ReaderAdjustRequest, by: string, data: DataStore) {
+  if (!(await bookQuotes(base, book, data)).byId.has(quote)) throw new ToolError(`Quote ${quote} isn't one of ${book.id}'s quotes.`);
   return readerAnswer(await call(base, "POST", `/api/corpus/quotes/${quote}/adjust`, { ...adjust, by }));
 }
 

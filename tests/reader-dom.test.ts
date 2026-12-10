@@ -24,7 +24,7 @@ async function mount(answers: ReaderSaveResponse[], pages: ReaderPagesResponse =
       window.scrollTo = () => {};
       window.HTMLElement.prototype.scrollIntoView = () => {};
       window.fetch = (async (url: string, init?: RequestInit) => {
-        const body = String(url).startsWith("/api/papers/p1/pages") ? (urls.push(String(url)), loads++, pages) : (urls.push(String(url)), posts.push(JSON.parse(String(init!.body))), answers.shift()!);
+        const body = String(url).startsWith("/api/papers/p1/pages") ? (urls.push(String(url)), loads++, { ...pages }) : (urls.push(String(url)), posts.push(JSON.parse(String(init!.body))), answers.shift()!);
         return { ok: true, status: 200, json: async () => body } as Response;
       }) as typeof fetch;
     },
@@ -213,6 +213,35 @@ it("loads a page on either side of a quote at the edge of those shown", async ()
   await r.open();
   expect(r.urls.at(-1)).toBe("/api/papers/p1/pages?start=1&count=4");
   expect(r.shown()).toEqual(["of others"]);
+});
+
+it("loads enough pages for either end of a quote that fills those shown to move past them", async () => {
+  const page = (n: number) => ({ page: n, label: null, section: null, text: "word here" });
+  const quote = (start_page: number, end_page: number) => [{ ...TEXT.quotes[0], start_page, end_page, start_offset: 0, end_offset: 9 }];
+  for (const [first, last, url] of [[3, 6, "start=2&count=6"], [2, 4, "start=1&count=5"]] as const) {
+    const pages: ReaderPagesResponse = { ...TEXT, start: first, end: 6, page_count: 9, pages: [3, 4, 5, 6].map(page), quotes: quote(first, last) };
+    if (first === 2) Object.assign(pages, { start: 2, pages: [2, 3, 4, 5].map(page), end: 5 });
+    const r = await adjusting([], pages);
+    r.$("quote-7").click();
+    Object.assign(pages, { start: first - 1, end: last + 1, pages: Array.from({ length: last - first + 3 }, (_, i) => page(first - 1 + i)) });
+    r.$("qbadjust").click();
+    await r.settle();
+    expect(r.urls.at(-1)).toBe("/api/papers/p1/pages?" + url);
+    r.key("hend", "ArrowRight");
+    expect(r.shown()).toHaveLength(last - first + 2);
+    r.key("hstart", "ArrowLeft");
+    expect(r.shown()).toHaveLength(last - first + 3);
+  }
+});
+
+it("says nothing changed, not that it saved, when the quote already has the words", async () => {
+  const r = await adjusting([{ saved: false, already: true, reason: "This request_id already moved this quote's ends.", quote: { id: 7 } }]);
+  await r.open();
+  r.key("hend", "ArrowRight");
+  r.$("qbsave").click();
+  await r.settle();
+  expect(r.$("toast").textContent).toBe("Quote #7 already has these words.");
+  expect(r.$("quotebar").style.display).toBe("none");
 });
 
 it("opens the quote at once for someone who can't save, or where ends can't be moved", async () => {
