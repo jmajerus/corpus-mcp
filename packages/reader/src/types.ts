@@ -9,6 +9,8 @@ export interface ReaderQuote {
   href?: string;
   /** Whether quote-mcp's public site shows it (see publicLabel); absent when that isn't known. */
   public?: QuotePublic;
+  /** Why its ends can't be moved, when they can't: the Reader says so instead of offering to (see adjustUrl). */
+  not_adjustable?: string | null;
   [extra: string]: unknown;
 }
 
@@ -24,7 +26,11 @@ export interface ReaderPagesResponse {
   /** The range served, after clamping. */
   start: number; end: number;
   /** `page` is 1-based; `label` is the printed page number to show, `section` the section path. */
-  pages: { page: number; label: string | null; section: string | null; text: string }[];
+  pages: {
+    page: number; label: string | null; section: string | null; text: string;
+    /** What joins this page's text to the one before it; a newline when absent. */
+    separator_before?: string | null;
+  }[];
   quotes: ReaderQuote[];
   /** Tags to suggest for a new quote. */
   quote_tags?: string[];
@@ -41,7 +47,14 @@ export interface ReaderPagesResponse {
 /** What the page posts to the save URL. */
 export interface ReaderSaveRequest { text: string; page: number; comment: string; tags: string[]; request_id: string }
 
-/** What the save URL answers: saved, already saved, or not saved with a reason. */
+/** What the page posts to the adjust URL: a saved quote's new words, the ones it had, and where its new ends are. */
+export interface ReaderAdjustRequest {
+  text: string; was: string;
+  at: { start_page: number; start_offset: number; end_page: number; end_offset: number };
+  request_id: string;
+}
+
+/** What the save and adjust URLs answer: saved, already saved, or not saved with a reason. */
 export interface ReaderSaveResponse {
   saved: boolean;
   already?: boolean;
@@ -81,6 +94,17 @@ export interface ReaderLabels {
   closest: string;
   saved: string;
   alreadySaved: string;
+  openQuote: string;
+  adjust: string;
+  close: string;
+  saveEnds: string;
+  startHandle: string;
+  endHandle: string;
+  adjustHint: string;
+  dropsWords: string;
+  notAdjustable: string;
+  adjusted: string;
+  alreadyAdjusted: string;
 }
 
 export const DEFAULT_LABELS: ReaderLabels = {
@@ -111,6 +135,17 @@ export const DEFAULT_LABELS: ReaderLabels = {
   closest: "Closest: page {pages}.",
   saved: "Saved quote #{id}.",
   alreadySaved: "Already saved, as quote #{id}.",
+  openQuote: "Open",
+  adjust: "Adjust",
+  close: "Close",
+  saveEnds: "Save",
+  startHandle: "Start of the quote",
+  endHandle: "End of the quote",
+  adjustHint: "Drag either handle, or use the arrow keys, to move that end.",
+  dropsWords: "This cuts words from the quote. A piece that already quotes them won't match it any more.",
+  notAdjustable: "Its ends can't be moved: {reason}.",
+  adjusted: "Saved quote #{id} with its new ends.",
+  alreadyAdjusted: "Quote #{id} already has these words.",
 };
 
 export interface ReaderOptions {
@@ -125,6 +160,11 @@ export interface ReaderOptions {
   backUrl?: string;
   /** POST ReaderSaveRequest, answering ReaderSaveResponse. Omit it and the Reader is read-only, with no save bar. */
   saveUrl?: string;
+  /**
+   * POST ReaderAdjustRequest, answering ReaderSaveResponse: moves the ends of a saved quote. "{id}" and "{quote}" are
+   * filled in. With it (and a saveUrl), someone who may save and clicks a highlight can open the quote or drag its ends.
+   */
+  adjustUrl?: string;
   /** Where a highlight goes when its quote has no href: "{id}" and "{quote}" are filled in. */
   quoteUrl?: string;
   /** GET, answering { can_write }; without it, a Reader with a saveUrl assumes it may save. */
@@ -138,4 +178,4 @@ export interface ReaderOptions {
 
 /** The options as the page's code receives them. */
 export type ClientConfig = Required<Pick<ReaderOptions, "path" | "pagesUrl" | "pageSize" | "maxQuote">> &
-  Pick<ReaderOptions, "backUrl" | "saveUrl" | "quoteUrl" | "whoamiUrl"> & { labels: ReaderLabels };
+  Pick<ReaderOptions, "backUrl" | "saveUrl" | "adjustUrl" | "quoteUrl" | "whoamiUrl"> & { labels: ReaderLabels };

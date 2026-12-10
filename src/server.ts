@@ -34,9 +34,9 @@ import { DASHBOARD_HTML } from "./web/dashboard.js";
 import { JOB_HTML, JOBS_HTML } from "./web/jobs.js";
 import { PROPOSALS_HTML } from "./web/proposals.js";
 import { READER_HTML } from "./web/quotes.js";
-import { readerRange } from "@jmajerus/reader";
+import { type ReaderAdjustRequest, readerRange } from "@jmajerus/reader";
 import { forgetWaiting, waitingForCorpus } from "./holdings-worklist.js";
-import { QuoteMcpError, readerQuotes, saveReaderQuote } from "./quoteMcp.js";
+import { QuoteMcpError, adjustReaderQuote, readerQuotes, saveReaderQuote } from "./quoteMcp.js";
 import { ABOUT_HTML } from "./web/about.js";
 import { TAXONOMY_HTML } from "./web/taxonomy.js";
 import { ZOTERO_HTML } from "./web/zotero.js";
@@ -437,6 +437,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       "/admin/zotero": ZOTERO_HTML, "/admin/taxonomy": TAXONOMY_HTML, "/admin/about": ABOUT_HTML,
     };
     const bookPath = path.match(/^\/api\/books\/([^/]+)(\/categories|\/citekey|\/pages|\/quotes|\/metadata|\/metadata-preview|\/cover)?$/);
+    const adjustPath = path.match(/^\/api\/books\/([^/]+)\/quotes\/(\d+)$/);
     const uploadItemPath = path.match(/^\/api\/upload\/files\/([^/]+)(\/remove|\/cover)?$/);
     const anchorPath = path.match(/^\/api\/anchors\/(\d+)$/);
     if (req.method === "GET" && path === "/review") res.writeHead(302, { location: "/admin/proposals" }).end();
@@ -498,6 +499,15 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       sendJson(res, 200, await saveReaderQuote(admin.quoteMcpUrl, book, {
         text: body.text, page: body.page, comment: body.comment || undefined, tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined, request_id: body.request_id,
       }, by));
+    }
+    else if (req.method === "POST" && adjustPath) {
+      const by = await writer();
+      if (by === null) return;
+      if (!admin.quoteMcpUrl) throw new ToolError("Moving a quote's ends needs quote-mcp (CORPUS_QUOTE_MCP_URL).");
+      const book = getBook(c, decodeURIComponent(adjustPath[1]));
+      const body = (await readJson(req)) as Partial<ReaderAdjustRequest>;
+      if (!body.text || !body.was || !body.at) throw new ToolError("Send text, was, and at.");
+      sendJson(res, 200, await adjustReaderQuote(admin.quoteMcpUrl, book, Number(adjustPath[2]), { text: body.text, was: body.was, at: body.at, request_id: body.request_id ?? "" }, by, c.data));
     }
     else if (req.method === "GET" && /^\/admin\/jobs\/\d+$/.test(path)) html(JOB_HTML);
     else if (req.method === "GET" && path === "/api/duplicates") sendJson(res, 200, {

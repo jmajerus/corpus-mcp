@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { JSDOM, VirtualConsole } from "jsdom";
-import { readerHtml, type ReaderPagesResponse, type ReaderSaveRequest, type ReaderSaveResponse } from "@jmajerus/reader";
+import { readerHtml, type ReaderAdjustRequest, type ReaderOptions, type ReaderPagesResponse, type ReaderSaveRequest, type ReaderSaveResponse } from "@jmajerus/reader";
 
 // @jmajerus/reader's browser code, run in jsdom: selecting text, saving it, and each answer the save URL gives.
 
@@ -13,16 +13,18 @@ const PAGES: ReaderPagesResponse = {
   quotes: [{ id: 7, start_page: 1, start_offset: 0, end_page: 1, end_offset: 5, comment: null, tags: [] }],
 };
 
-async function mount(answers: ReaderSaveResponse[], pages: ReaderPagesResponse = PAGES) {
+async function mount(answers: ReaderSaveResponse[], pages: ReaderPagesResponse = PAGES, options: Partial<ReaderOptions> = {}) {
   const posts: ReaderSaveRequest[] = [];
+  const urls: string[] = [];
   let loads = 0;
-  const html = readerHtml({ path: "^/papers/([^/]+)/read$", pagesUrl: "/api/papers/{id}/pages", saveUrl: "/api/papers/{id}/quotes" });
+  const html = readerHtml({ path: "^/papers/([^/]+)/read$", pagesUrl: "/api/papers/{id}/pages", saveUrl: "/api/papers/{id}/quotes", ...options });
   const dom = new JSDOM(html, {
     url: "http://reader.test/papers/p1/read", runScripts: "dangerously", virtualConsole: new VirtualConsole(),
     beforeParse(window) {
       window.scrollTo = () => {};
+      window.HTMLElement.prototype.scrollIntoView = () => {};
       window.fetch = (async (url: string, init?: RequestInit) => {
-        const body = String(url).startsWith("/api/papers/p1/pages") ? (loads++, pages) : (posts.push(JSON.parse(String(init!.body))), answers.shift()!);
+        const body = String(url).startsWith("/api/papers/p1/pages") ? (urls.push(String(url)), loads++, { ...pages }) : (urls.push(String(url)), posts.push(JSON.parse(String(init!.body))), answers.shift()!);
         return { ok: true, status: 200, json: async () => body } as Response;
       }) as typeof fetch;
     },
@@ -40,7 +42,7 @@ async function mount(answers: ReaderSaveResponse[], pages: ReaderPagesResponse =
     doc.dispatchEvent(new dom.window.Event("selectionchange"));
   }
   async function save() { $("qsave").click(); await settle(); }
-  return { dom, $, posts, select, save, loads: () => loads };
+  return { dom, $, posts, urls, select, save, settle, loads: () => loads };
 }
 
 it("draws the page, its printed number, and a saved quote's highlight with an rd- id", async () => {
@@ -108,4 +110,144 @@ it("says on each highlight whether its quote is public, and outlines a public on
   const off = await mount([], page([{ ...quote, public: { shown: true, held: null } }], "catalogue"));
   expect(off.$("quote-7").title).toBe("Quote #7 · private · the public site shows no quotes' words");
   expect(off.$("quote-7").className).toBe("");
+});
+
+// Moving a quote's ends by the keyboard; dragging, which needs layout, was checked in a browser.
+const ADJUST = { adjustUrl: "/api/papers/{id}/quotes/{quote}", quoteUrl: "/quotes/{quote}" };
+const TEXT: ReaderPagesResponse = {
+  ...PAGES,
+  pages: [
+    { page: 1, label: "1", section: null, text: "Before it. “Trust is a bet,” she said, on the fu-\nture conduct" },
+    { page: 2, label: "2", section: null, text: "of others. The end." },
+  ],
+  quotes: [{ id: 7, start_page: 1, start_offset: 12, end_page: 1, end_offset: 26, comment: "c", tags: ["t"] }],
+};
+async function adjusting(answers: ReaderSaveResponse[] = [], pages = TEXT) {
+  const r = await mount(answers, pages, ADJUST);
+  const key = (id: string, ...keys: string[]) => { for (const k of keys) r.$(id).dispatchEvent(new r.dom.window.KeyboardEvent("keydown", { key: k, bubbles: true })); };
+  const shown = () => Array.from(r.$("pages").querySelectorAll("mark.rd-adjusting"), (m) => m.textContent);
+  const open = async () => { r.$("quote-7").click(); r.$("qbadjust").click(); await r.settle(); };
+  return { ...r, key, shown, open, adjusts: r.posts as unknown as ReaderAdjustRequest[] };
+}
+
+it("offers to open a clicked highlight's quote or move its ends, and closes on Escape", async () => {
+  const r = await adjusting();
+  expect(r.$("quote-7").textContent).toBe("Trust is a bet");
+  r.$("quote-7").click();
+  expect(r.$("quotebar").style.display).toBe("block");
+  expect(r.$("qbname").textContent).toBe("Quote #7");
+  expect(r.$("qbinfo").textContent).toBe("c · t");
+  expect((r.$("qbopen") as HTMLAnchorElement).getAttribute("href")).toBe("/quotes/7");
+  expect([r.$("qbadjust").hidden, r.$("qbsave").hidden, r.$("hstart").hidden]).toEqual([false, true, true]);
+  r.key("quotebar", "Escape");
+  expect(r.$("quotebar").style.display).toBe("none");
+});
+
+it("says why instead, for a quote whose ends can't be moved", async () => {
+  const r = await adjusting([], { ...TEXT, quotes: [{ ...TEXT.quotes[0], not_adjustable: "it has marks" }] });
+  r.$("quote-7").click();
+  expect(r.$("qbadjust").hidden).toBe(true);
+  expect(r.$("qbmsg").textContent).toBe("Its ends can't be moved: it has marks.");
+});
+
+it("moves each end by whole words, with or without their punctuation, across a page and no further than the other end", async () => {
+  const r = await adjusting();
+  await r.open();
+  expect([r.$("hstart").hidden, r.$("hend").hidden, (r.$("qbsave") as HTMLButtonElement).disabled]).toEqual([false, false, true]);
+  const step = (end: string, key: string) => { r.key(end, key); return r.shown(); };
+  expect(step("hstart", "ArrowLeft")).toEqual(["“Trust is a bet"]);
+  expect(step("hstart", "ArrowLeft")).toEqual(["it. “Trust is a bet"]);
+  expect(step("hend", "ArrowRight")).toEqual(["it. “Trust is a bet,”"]);
+  expect((r.$("qbsave") as HTMLButtonElement).disabled).toBe(false);
+  expect(r.$("qbmsg").textContent).toBe("");
+  // A word broken by a hyphen at a line's end is one word.
+  for (let i = 0; i < 4; i++) step("hend", "ArrowRight");
+  expect(step("hend", "ArrowRight")).toEqual(["it. “Trust is a bet,” she said, on the"]);
+  expect(step("hend", "ArrowRight")).toEqual(["it. “Trust is a bet,” she said, on the fu-\nture"]);
+  step("hend", "ArrowRight");
+  expect(step("hend", "ArrowRight")).toEqual(["it. “Trust is a bet,” she said, on the fu-\nture conduct", "of"]);
+  expect(r.$("qbtext").textContent).toMatch(/conduct\nof$/);
+  for (let i = 0; i < 40; i++) step("hstart", "ArrowRight");
+  expect(r.shown()).toEqual(["of"]);
+  expect(step("hend", "ArrowLeft")).toEqual(["of"]);
+  expect(r.$("qbmsg").textContent).toMatch(/cuts words/);
+  // Cancelling puts the highlights back.
+  r.$("qbclose").click();
+  expect(r.shown()).toEqual([]);
+  expect(r.$("quote-7").textContent).toBe("Trust is a bet");
+  expect(r.$("hend").hidden).toBe(true);
+});
+
+it("posts the new words, the old ones, and where the new ends are, then reloads at the quote", async () => {
+  const r = await adjusting([{ saved: true, quote: { id: 7 }, warnings: ["Posted later."] }]);
+  await r.open();
+  r.key("hend", "ArrowRight");
+  r.$("qbsave").click();
+  await r.settle();
+  expect(r.urls).toEqual(["/api/papers/p1/pages?start=1&count=4", "/api/papers/p1/quotes/7", "/api/papers/p1/pages?start=1&count=4"]);
+  expect(r.adjusts).toEqual([{ text: "Trust is a bet,”", was: "Trust is a bet", at: { start_page: 1, start_offset: 12, end_page: 1, end_offset: 28 }, request_id: expect.stringMatching(/^adjust-/) }]);
+  expect(r.$("toast").textContent).toBe("Saved quote #7 with its new ends. Posted later.");
+  expect(r.$("quotebar").style.display).toBe("none");
+  expect(r.dom.window.location.hash).toBe("#rd-quote-7");
+});
+
+it("keeps the ends as they are when they aren't saved, and retries with the same request id until they move", async () => {
+  const no = { saved: false, reason: "Not found." };
+  const r = await adjusting([no, no, no]);
+  await r.open();
+  const save = async () => { r.$("qbsave").click(); await r.settle(); };
+  r.key("hend", "ArrowRight");
+  await save();
+  expect(r.$("qbmsg").textContent).toBe("Not found.");
+  expect(r.shown()).toEqual(["Trust is a bet,”"]);
+  await save();
+  r.key("hend", "ArrowRight");
+  await save();
+  const ids = r.adjusts.map((a) => a.request_id);
+  expect(ids[1]).toBe(ids[0]);
+  expect(ids[2]).not.toBe(ids[0]);
+});
+
+it("loads a page on either side of a quote at the edge of those shown", async () => {
+  const r = await adjusting([], { ...TEXT, start: 2, end: 2, page_count: 9, pages: [TEXT.pages[1]], quotes: [{ ...TEXT.quotes[0], start_page: 2, end_page: 2, start_offset: 0, end_offset: 9 }] });
+  await r.open();
+  expect(r.urls.at(-1)).toBe("/api/papers/p1/pages?start=1&count=4");
+  expect(r.shown()).toEqual(["of others"]);
+});
+
+it("loads enough pages for either end of a quote that fills those shown to move past them", async () => {
+  const page = (n: number) => ({ page: n, label: null, section: null, text: "word here" });
+  const quote = (start_page: number, end_page: number) => [{ ...TEXT.quotes[0], start_page, end_page, start_offset: 0, end_offset: 9 }];
+  for (const [first, last, url] of [[3, 6, "start=2&count=6"], [2, 4, "start=1&count=5"]] as const) {
+    const pages: ReaderPagesResponse = { ...TEXT, start: first, end: 6, page_count: 9, pages: [3, 4, 5, 6].map(page), quotes: quote(first, last) };
+    if (first === 2) Object.assign(pages, { start: 2, pages: [2, 3, 4, 5].map(page), end: 5 });
+    const r = await adjusting([], pages);
+    r.$("quote-7").click();
+    Object.assign(pages, { start: first - 1, end: last + 1, pages: Array.from({ length: last - first + 3 }, (_, i) => page(first - 1 + i)) });
+    r.$("qbadjust").click();
+    await r.settle();
+    expect(r.urls.at(-1)).toBe("/api/papers/p1/pages?" + url);
+    r.key("hend", "ArrowRight");
+    expect(r.shown()).toHaveLength(last - first + 2);
+    r.key("hstart", "ArrowLeft");
+    expect(r.shown()).toHaveLength(last - first + 3);
+  }
+});
+
+it("says nothing changed, not that it saved, when the quote already has the words", async () => {
+  const r = await adjusting([{ saved: false, already: true, reason: "This request_id already moved this quote's ends.", quote: { id: 7 } }]);
+  await r.open();
+  r.key("hend", "ArrowRight");
+  r.$("qbsave").click();
+  await r.settle();
+  expect(r.$("toast").textContent).toBe("Quote #7 already has these words.");
+  expect(r.$("quotebar").style.display).toBe("none");
+});
+
+it("opens the quote at once for someone who can't save, or where ends can't be moved", async () => {
+  for (const options of [{ quoteUrl: "#q-{quote}" }, { ...ADJUST, quoteUrl: "#q-{quote}", whoamiUrl: "/api/papers/p1/pages-whoami" }]) {
+    const r = await mount([], TEXT, options);
+    r.$("quote-7").click();
+    expect(r.dom.window.location.hash).toBe("#q-7");
+  }
 });

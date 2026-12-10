@@ -17,6 +17,7 @@ export function readerParts(options: ReaderOptions): { title: string; css: strin
     path: options.path, pagesUrl: options.pagesUrl, pageSize: options.pageSize ?? 4, maxQuote: options.maxQuote ?? 2000, labels,
     ...(options.backUrl ? { backUrl: options.backUrl } : {}),
     ...(options.saveUrl ? { saveUrl: options.saveUrl } : {}),
+    ...(options.saveUrl && options.adjustUrl ? { adjustUrl: options.adjustUrl } : {}),
     ...(options.quoteUrl ? { quoteUrl: options.quoteUrl } : {}),
     ...(options.whoamiUrl ? { whoamiUrl: options.whoamiUrl } : {}),
   };
@@ -30,6 +31,14 @@ export function readerParts(options: ReaderOptions): { title: string; css: strin
 </div></div>
 <datalist id="rd-usedtags"></datalist>` : `
 <input type="hidden" id="rd-tagin"><datalist id="rd-usedtags"></datalist>`;
+  const quoteBar = options.saveUrl && options.adjustUrl ? `
+<div class="rd-handle rd-from" id="rd-hstart" role="slider" tabindex="0" aria-label="${e(labels.startHandle)}" hidden></div>
+<div class="rd-handle rd-to" id="rd-hend" role="slider" tabindex="0" aria-label="${e(labels.endHandle)}" hidden></div>
+<div class="rd-savebar" id="rd-quotebar" role="dialog" aria-labelledby="rd-qbname"><div class="rd-inner">
+  <div class="rd-row"><strong id="rd-qbname"></strong><span class="rd-note" id="rd-qbinfo"></span></div>
+  <div class="rd-sel" id="rd-qbtext" hidden></div>
+  <div class="rd-row"><a id="rd-qbopen">${e(labels.openQuote)}</a><button type="button" id="rd-qbadjust">${e(labels.adjust)}</button><button type="button" class="primary" id="rd-qbsave" hidden>${e(labels.saveEnds)}</button><button type="button" id="rd-qbclose">${e(labels.close)}</button><span class="rd-note" id="rd-qbmsg" role="status"></span></div>
+</div></div>` : "";
   return {
     title: labels.reader,
     css: CSS,
@@ -45,7 +54,7 @@ export function readerParts(options: ReaderOptions): { title: string; css: strin
   <button type="button" id="rd-next">${e(labels.next)}</button>
   <span class="rd-note" id="rd-hint"></span>
 </div>
-<div id="rd-pages"></div>${saveBar}
+<div id="rd-pages"></div>${saveBar}${quoteBar}
 <div id="rd-toast" class="rd-toast" role="status" aria-live="polite"></div>
 </div>`,
     // The options go in as JSON, with "<" escaped so no value can close the script element.
@@ -88,6 +97,8 @@ function escapeHtml(s: string): string {
 }
 
 const CSS = `
+.rd { position: relative; }
+.rd [hidden] { display: none !important; }
 .rd-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 14px; }
 .rd-bar input { width: 80px; }
 .rd-bar select { max-width: 340px; }
@@ -97,7 +108,16 @@ const CSS = `
 .rd-pg h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted, #666); margin: 0 0 8px; font-weight: 600; }
 .rd-text { white-space: pre-wrap; font-size: 1rem; line-height: 1.65; max-width: 72ch; }
 .rd mark { background: color-mix(in srgb, var(--bar, #2f6fdf) 22%, transparent); color: inherit; border-radius: 2px; }
-.rd mark[data-href] { cursor: pointer; }
+.rd mark[data-href], .rd mark[tabindex] { cursor: pointer; }
+/* The quote whose ends are being moved, and their handles: a bar at each end of it, with a knob to take hold of. */
+.rd mark.rd-adjusting { background: color-mix(in srgb, var(--bar, #2f6fdf) 34%, transparent); }
+.rd-handle { position: absolute; width: 30px; margin-left: -15px; z-index: 4; cursor: ew-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
+.rd-handle::before { content: ""; position: absolute; left: 14px; width: 2px; top: 0; bottom: 0; background: var(--bar, #2f6fdf); }
+.rd-handle::after { content: ""; position: absolute; left: 8px; width: 14px; height: 14px; border-radius: 50%; background: var(--bar, #2f6fdf); }
+.rd-from::after { top: 0; } .rd-to::after { bottom: 0; }
+/* On a phone the bar leaves room for the text, where the same words are highlighted. */
+@media (max-width: 640px) { .rd #rd-qbtext { display: none; } #rd-quotebar .rd-inner { gap: 4px; } }
+.rd-handle:focus-visible { outline: 2px solid var(--bar, #2f6fdf); border-radius: 6px; }
 /* A quote on the public site: an outline beside the highlight, and the words in its title. */
 .rd mark.rd-public { outline: 1.5px solid color-mix(in srgb, var(--bar, #2f6fdf) 70%, transparent); outline-offset: 1px; }
 .rd-empty { text-align: center; color: var(--muted, #666); padding: 28px 0; }

@@ -14,7 +14,7 @@ expects from two URLs the host serves.
 From a GitHub release (npm can't install a git subdirectory):
 
 ```bash
-npm install https://github.com/jmajerus/corpus-mcp/releases/download/reader-v1.0.0/jmajerus-reader-1.0.0.tgz
+npm install https://github.com/jmajerus/corpus-mcp/releases/download/reader-v1.2.0/jmajerus-reader-1.2.0.tgz
 ```
 
 ## Use
@@ -27,6 +27,7 @@ const options = {
   pagesUrl: "/api/papers/{id}/pages",       // GET, answering ReaderPagesResponse
   backUrl: "/papers/{id}",                  // optional link back
   // saveUrl: "/api/papers/{id}/quotes",    // optional: POST ReaderSaveRequest → ReaderSaveResponse
+  // adjustUrl: "/api/papers/{id}/quotes/{quote}", // optional: POST ReaderAdjustRequest → ReaderSaveResponse
   // quoteUrl: "/quotes/{quote}",           // optional: where a highlight goes, if the quote has no href
   // whoamiUrl: "/api/whoami",              // optional: { can_write } decides whether saving is offered
   labels: { sections: "Sections…" },        // any words on the page
@@ -57,6 +58,21 @@ note and tags. The page posts `{ text, page, comment, tags, request_id }`, where
 for repeated saves of one selection, so a retry saves once. The host checks the text against the document,
 as it would for an agent, and answers `{ saved: true, quote: { id }, warnings? }`, or
 `{ saved: false, already: true, quote }`, or `{ saved: false, reason, closest?: [{ page }] }`.
+
+## Moving a quote's ends
+
+With `saveUrl` and `adjustUrl`, clicking a highlight opens a bar with **Open** (the quote's `href` or
+`quoteUrl`) and **Adjust**, for someone who may save; anyone else goes straight to the quote. **Adjust**
+puts a handle at each end of the quote, dragged by mouse or touch, or moved by the arrow keys, to the
+start or end of a word. Nothing is saved until **Save**, which posts `{ text, was, at, request_id }`: the
+words between the new ends, the words that were highlighted, and the new ends' place
+(`{ start_page, start_offset, end_page, end_offset }`, with pages and offsets counted as in the response's
+`quotes`). The host should check that the quote belongs to the document, then check the words, and answer
+as it does a save: `already: true` when the quote has those words, a retry's included. A quote whose `not_adjustable` gives a reason shows that instead of
+**Adjust**. (Since 1.2.0.)
+
+A page's `separator_before` is what joins its text to the page before, for a quote that crosses them; a
+newline when absent.
 
 ## Public or private
 

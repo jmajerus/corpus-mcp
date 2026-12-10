@@ -47,6 +47,7 @@ beforeAll(async () => {
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw) as Record<string, unknown>;
     saves.push(body);
+    if (req.url?.endsWith("/adjust")) return body.was === "stale" ? send(422, { error: "changed", message: "Quote 7 changed. Reload the page." }) : send(200, { saved: true, adjusted: 7, anchored: true, warnings: ["w"], quote: { id: 7 }, path: req.url });
     if (body.text === "not in the book") return send(422, { error: "no-match", message: "The passage isn't in the book.", closest: [{ page: 1 }], book: {} });
     send(201, { saved: true, status: "verified", anchored: true, warnings: [], book: {}, quote: { id: 900 } });
   });
@@ -352,6 +353,20 @@ it("shows a book's quotes from quote-mcp in the reader, and saves selections the
   expect(saves.at(-1)).toMatchObject({ work: expect.any(String), text: "novel information", page: 1, comment: "c", tags: ["t"], request_id: "r1", by: "me@example.com" });
   const missed = await (await asAdmin("/api/books/main%3A1/quotes", { text: "not in the book" })).json();
   expect(missed).toEqual({ saved: false, reason: "The passage isn't in the book.", closest: [{ page: 1 }] });
+
+  // Moving a quote's ends, from its highlight's handles.
+  const at = { start_page: 1, start_offset: 0, end_page: 1, end_offset: 14 };
+  const ends = { text: "Weak ties carry", was: "carry novel information", at, request_id: "a1" };
+  expect((await asAdmin("/api/books/main%3A1/quotes/7", ends, {})).status).toBe(401);
+  expect(await (await asAdmin("/api/books/main%3A1/quotes/7", ends)).json()).toEqual({ saved: true, quote: { id: 7 }, warnings: ["w"] });
+  expect(saves.at(-1)).toEqual({ ...ends, by: "me@example.com" });
+  expect(await (await asAdmin("/api/books/main%3A1/quotes/7", { ...ends, was: "stale" })).json()).toMatchObject({ saved: false, reason: "Quote 7 changed. Reload the page." });
+  expect((await asAdmin("/api/books/main%3A1/quotes/7", { text: "x" })).status).toBe(400);
+  // Another book's quote can't be moved through this one's URL.
+  const before = saves.length;
+  const other = await asAdmin("/api/books/main%3A1/quotes/900", ends);
+  expect([other.status, (await other.json()).error]).toEqual([400, "Quote 900 isn't one of main:1's quotes."]);
+  expect(saves.length).toBe(before);
 
   // /admin/quotes opens quote-mcp's admin: on this host with quote-mcp's name, else at CORPUS_QUOTE_MCP_URL.
   const redirect = await fetch(`${base}/admin/quotes?work=x`, { redirect: "manual" });
