@@ -3,6 +3,7 @@ import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Config } from "../src/config.js";
@@ -12,7 +13,7 @@ import { scanLibraries } from "../src/indexer.js";
 import { OpenBooks, pagePdfs, pdfNotes, searchCatalogue, searchWords } from "../src/open-books.js";
 import { type OtlCatalogue, otlCatalogue, otlNet, parseCsv, parseOtlCsv } from "../src/otl.js";
 import { fetchPublic, isPublicAddress, publicLookup, publicNet, publicUrl } from "../src/public-fetch.js";
-import { serveHttp } from "../src/server.js";
+import { createServer, serveHttp } from "../src/server.js";
 import { listStagedUploads, removeStagedUpload, uploadBatchPlan } from "../src/upload.js";
 import { Vocabulary } from "../src/vocabulary.js";
 import { OPEN_BOOKS_HTML } from "../src/web/open-books.js";
@@ -345,6 +346,16 @@ describe("requests", () => {
       expect(await (await fetch(`${none.base}/api/open-books`)).json()).toEqual({ enabled: false, requests: [] });
       expect((await none.send("/api/open-books/request", { otl_id: 1 })).status).toBe(400);
     } finally { await none.client.close(); none.server.close(); }
+  });
+
+  it("can offer the search alone, as stdio does, whose downloads would end with it", async () => {
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    const server = createServer(c, { openBooks: books, openBookRequests: false }), client = new Client({ name: "test", version: "0" });
+    await Promise.all([server.connect(far), client.connect(near)]);
+    const names = (await client.listTools()).tools.map(t => t.name);
+    expect(names).toContain("find_open_books");
+    expect(names).not.toContain("request_open_book");
+    await client.close();
   });
 
   it("has pages whose scripts parse", () => {

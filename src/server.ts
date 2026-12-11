@@ -109,6 +109,8 @@ export interface ServerOptions {
   zotero?: ZoteroSync | null;
   /** Adds the tools that find and request open textbooks. */
   openBooks?: OpenBooks | null;
+  /** false: open textbooks can be searched, not requested. */
+  openBookRequests?: boolean;
 }
 
 /** Adds the Zotero mirror's view of the book to a citation: its item, or a warning before filing a copy. */
@@ -331,7 +333,7 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
       annotations: { title: "Find open textbooks", ...readOnly, openWorldHint: true },
     }, (args) => runAsync(async () => json(await openBooks.find(args))));
 
-    server.registerTool("request_open_book", {
+    if (options.openBookRequests !== false) server.registerTool("request_open_book", {
       title: "Request an open textbook",
       description: "Download a free textbook that find_open_books found, for the owner to review. Request only books the owner has said they want. The PDF goes to the Upload page, where the owner checks it and adds it to the library; until then it can't be searched. Many publishers refuse automated downloads: then state is manual, and the owner downloads it from links and hands it over on the Open textbooks page. Pass the links on. A download can take minutes; call again with the same otl_id for where it stands, and next says what happens next.",
       inputSchema: {
@@ -373,7 +375,9 @@ export async function serveStdio(config: Config): Promise<void> {
   // No timer here (the HTTP server keeps the mirror current); pin_citekey still syncs to commit a filing.
   const zotero = config.zotero ? new ZoteroSync(corpus, config.zotero) : null;
   const openBooks = config.openBooks ? new OpenBooks(corpus, config) : null;
-  await createServer(corpus, { zotero, openBooks }).connect(new StdioServerTransport());
+  // Search only: a download would end with this process, and leave its request looking as if it were still
+  // running. Recovering such requests here isn't safe, since the HTTP server may be running them.
+  await createServer(corpus, { zotero, openBooks, openBookRequests: false }).connect(new StdioServerTransport());
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
