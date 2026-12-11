@@ -229,6 +229,7 @@ normal refresh; changing backends or Pandoc versions requires staging and anchor
 | `CORPUS_PANDOC_PATH` | `pandoc` | Pandoc executable path for EPUB profile 3; no shell arguments |
 | `CORPUS_BOOKS_ROOT` | `/srv/corpus/books` | Directory containing one folder per Calibre library |
 | `CORPUS_INTAKE_ROOT` | unset | Read-only mount of the master ebook directory. Unset leaves `/admin/intake` off |
+| `CORPUS_OPEN_BOOKS` | `on` | `off` removes the open-textbook tools and turns `/admin/open-books` off |
 | `CORPUS_LIBRARIES` | `main` | Comma-separated library folders to index |
 | `CORPUS_EXCLUDE_TAGS` | `private` | Calibre tags that keep a book out of the index |
 | `CORPUS_DB` | `/var/lib/corpus-mcp/corpus.db` | Index file (derived; can be rebuilt) |

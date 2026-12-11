@@ -29,7 +29,7 @@ export const UPLOAD_HTML = page({
 `,
   body: `
 <h1>Upload books to Calibre</h1>
-<p class="sub">Stage ebook files (.epub, .pdf, .mobi, .azw, .azw3, .prc, .kfx, .kfx-zip) to check them against the library by file hash, ISBN/ASIN, and title and authors before anything is added to Calibre, comparing EPUB/PDF contents when a candidate match is found. Exact duplicates are blocked; when a book is already in the library without the uploaded format, you can attach the new format to the existing record instead of creating a duplicate. MOBI, AZW, AZW3, PRC, KFX, and KFX-ZIP files are decrypted through DeDRM and converted to EPUB or PDF on apply. Files from the master directory are staged from <a href="/admin/intake">Intake</a>.</p>
+<p class="sub">Stage ebook files (.epub, .pdf, .mobi, .azw, .azw3, .prc, .kfx, .kfx-zip) to check them against the library by file hash, ISBN/ASIN, and title and authors before anything is added to Calibre, comparing EPUB/PDF contents when a candidate match is found. Exact duplicates are blocked; when a book is already in the library without the uploaded format, you can attach the new format to the existing record instead of creating a duplicate. MOBI, AZW, AZW3, PRC, KFX, and KFX-ZIP files are decrypted through DeDRM and converted to EPUB or PDF on apply. Files from the master directory are staged from <a href="/admin/intake">Intake</a>, and free textbooks from <a href="/admin/open-books">Open textbooks</a>.</p>
 <div class="actions">
   <button type="button" id="refresh-source" disabled>Refresh from Calibre</button>
   <span id="freshness" class="note"></span>
@@ -76,6 +76,13 @@ function coverHtml(it, idx) {
       ". To give it a cover, save an image whose name includes the title next to the file in the intake folder and stage it again.</p>";
   }
   return "";
+}
+/** Where a downloaded file came from, and what looked wrong with it. */
+function sourceHtml(it) {
+  const s = it.source;
+  if (!s) return "";
+  return '<p class="note">Downloaded for <a href="' + esc(s.page_url) + '" target="_blank" rel="noopener">' + esc(s.title) + "</a> in the Open Textbook Library" + (s.license ? " (" + esc(s.license) + ")" : "") + ".</p>" +
+    (s.notes || []).map((n) => '<p class="warning">' + esc(n) + "</p>").join("");
 }
 const actionable = (it) => canWrite && !it.blockers.length && !pending(it) && (it.draft.action === "add_book" || it.draft.action === "add_format");
 
@@ -300,6 +307,7 @@ function render() {
       "</div>" +
       ((it.contents_pending || []).length ? '<p class="note">Checking the ' + esc(it.contents_pending.join(" and ")) + " contents of this file in the background; this page updates when done.</p>" : "") +
       (coverPending(it) ? '<p class="note">Looking for a cover in the background; this page updates when done.</p>' : "") +
+      sourceHtml(it) +
       it.blockers.map((b) => '<p class="bad"><strong>' + esc(b) + "</strong></p>").join("") +
       uniqueWarnings.map((w) => '<p class="warning">' + esc(w) + "</p>").join("") +
       (it.content_notes || []).map((w) => '<p class="note">' + esc(w) + "</p>").join("") +

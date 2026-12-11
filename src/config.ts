@@ -75,6 +75,8 @@ export interface Config {
   public?: PublicConfig;
   /** Look up covers for books whose cover is a plain title page in the Open Textbook Library (src/covers.ts). Off when absent. */
   coverLookup?: boolean;
+  /** Search the Open Textbook Library for books to add, and download them to the Upload page (src/open-books.ts). Off when absent. */
+  openBooks?: boolean;
   host: string;
   port: number;
 }
@@ -170,6 +172,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     public: publicConfig(env),
     coverLookup: !/^(?:off|false|no|0)$/i.test(env.CORPUS_COVER_LOOKUP ?? ""),
+    openBooks: !/^(?:off|false|no|0)$/i.test(env.CORPUS_OPEN_BOOKS ?? ""),
     host: env.CORPUS_HOST ?? "0.0.0.0",
     port: Number.parseInt(env.CORPUS_PORT ?? "8000", 10),
   };

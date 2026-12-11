@@ -6,7 +6,7 @@ import path from "node:path";
  * data.db: primary data that cannot be rebuilt from the books (pinned citekeys now, quotes next).
  * Unlike the index it is never deleted or regenerated, and `corpus-mcp backup` copies it nightly.
  */
-export const DATA_SCHEMA_VERSION = 17;
+export const DATA_SCHEMA_VERSION = 18;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -238,6 +238,23 @@ CREATE TABLE IF NOT EXISTS page_label_pins (
   sha256 TEXT,
   pinned_at TEXT NOT NULL,
   pinned_by TEXT
+);
+-- Open textbooks asked for (src/open-books.ts): where each download stands. Once staged it is a file on the
+-- Upload page like any other; whether it was then added is read from the index.
+CREATE TABLE IF NOT EXISTS open_book_requests (
+  otl_id INTEGER PRIMARY KEY,        -- the Open Textbook Library's id
+  title TEXT NOT NULL,
+  authors TEXT NOT NULL,             -- JSON array
+  page_url TEXT NOT NULL,
+  license TEXT,
+  state TEXT NOT NULL CHECK (state IN ('queued', 'downloading', 'staged', 'manual', 'failed', 'dismissed')),
+  detail TEXT,                       -- why, when manual or failed
+  links TEXT NOT NULL,               -- JSON array: where a person can download it
+  staged_id TEXT,
+  sha256 TEXT,
+  requested_by TEXT,
+  requested_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS quotes_fts USING fts5(
   text, note, labels, content='quotes', content_rowid='id', tokenize='unicode61 remove_diacritics 2'

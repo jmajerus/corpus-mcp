@@ -3,7 +3,7 @@
 The admin pages are corpus-mcp's web interface, served by the corpus server
 at `/admin`. They show the current state of the corpus, and anything an MCP agent
 can change, a person can change here too. Every page shares one navigation bar:
-Dashboard, Books, Upload, Intake, Duplicates, Quotes, Categories, Taxonomy,
+Dashboard, Books, Upload, Intake, Open textbooks, Duplicates, Quotes, Categories, Taxonomy,
 Citekeys, Zotero, Proposals, Shelves, Jobs, Changes, and About.
 
 ## Where to find them
@@ -108,8 +108,8 @@ Books page filtered to `problem=no_file`.
 The covers job is for books whose cover is a plain page of text on white, or missing. Calibre makes a
 PDF's cover from its first page, and most Pressbooks and LaTeX textbooks start with a plain title page and
 keep their cover art on the publisher's site. The preview looks every cover in the library over and, for
-each plain one, looks the book up in the Open Textbook Library's public catalogue (downloaded weekly beside
-data.db). A book matches only by ISBN, or by its title (ignoring edition statements such as "2e") with an
+each plain one, looks the book up in the Open Textbook Library's public catalogue (one file, downloaded weekly
+beside data.db). A book matches only by ISBN, or by its title (ignoring edition statements such as "2e") with an
 author's surname in common; anything weaker matches nothing, so a book never gets another book's cover. The
 preview shows each current cover beside the one found. Apply (`covers-apply`, `tools/calibre-covers.py`)
 backs up `metadata.db`, saves each replaced cover.jpg beside that backup, and skips any book whose cover
@@ -413,6 +413,29 @@ Calibre:
    staged files, and refresh the Corpus index. Files are already checked, up to the
    250 MB preview limit. Anything past that stays unchecked for the next preview, and
    the bar shows the selected size.
+
+### Open textbooks (`/admin/open-books`)
+
+**Open textbooks** searches the [Open Textbook Library](https://open.umn.edu/opentextbooks) (OTL), about
+1,900 free, openly licensed textbooks, for a subject this library is thin on. An agent does the same with
+`find_open_books` and `request_open_book`, and its requests show here. Most are introductory college
+textbooks, so a specialized subject may have none.
+
+**Download** fetches a book's PDF and puts it on the Upload page under OTL's title, authors, and year. Nothing
+is added to Calibre until you preview and apply it there, with the usual duplicate check. The card warns when the
+file looks wrong: under 40 pages (perhaps one chapter), or its first pages don't print the title.
+
+OTL doesn't hold the books; it links to publishers' sites, and only about 40% of those give a PDF to a program
+(24 of 60 books picked at random, December 2026). The rest stay under **Requested**:
+
+- **Needs a manual download:** the publisher refuses automated downloads (most Pressbooks sites do), the page links to
+  several PDFs, or none was found. Open the link, save the PDF, and press **Choose the PDF…** to put it on the
+  Upload page under OTL's details.
+- **Failed:** the site couldn't be reached, or the server restarted. Press **Try again**.
+
+**Dismiss** takes a book off the list, and an agent can't request it again. Downloads run one at a time, up to
+the 250 MB upload limit. They connect only to public addresses, never the LAN. Set `CORPUS_OPEN_BOOKS=off` to
+turn this off.
 
 ### Intake from the master directory (`/admin/intake`)
 
