@@ -6,7 +6,7 @@ import path from "node:path";
  * data.db: primary data that cannot be rebuilt from the books (pinned citekeys now, quotes next).
  * Unlike the index it is never deleted or regenerated, and `corpus-mcp backup` copies it nightly.
  */
-export const DATA_SCHEMA_VERSION = 18;
+export const DATA_SCHEMA_VERSION = 19;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -239,10 +239,10 @@ CREATE TABLE IF NOT EXISTS page_label_pins (
   pinned_at TEXT NOT NULL,
   pinned_by TEXT
 );
--- Open textbooks asked for (src/open-books.ts): where each download stands. Once staged it is a file on the
+-- Open books asked for (src/open-books.ts): where each download stands. Once staged it is a file on the
 -- Upload page like any other; whether it was then added is read from the index.
 CREATE TABLE IF NOT EXISTS open_book_requests (
-  otl_id INTEGER PRIMARY KEY,        -- the Open Textbook Library's id
+  book TEXT PRIMARY KEY,             -- its catalogue and its id there: "otl:1234", "oapen:87674"
   title TEXT NOT NULL,
   authors TEXT NOT NULL,             -- JSON array
   page_url TEXT NOT NULL,
@@ -322,6 +322,17 @@ export function openDataStore(dbPath: string): DataStore {
       ALTER TABLE intake_files_new RENAME TO intake_files;
       CREATE INDEX IF NOT EXISTS intake_files_status ON intake_files(status, path);
     `);
+  }
+  // Until schema 19, open books came only from the Open Textbook Library, and were keyed by its id.
+  const openBookColumns = new Set((db.prepare("PRAGMA table_info(open_book_requests)").all() as { name: string }[]).map((c) => c.name));
+  if (openBookColumns.has("otl_id")) {
+    db.transaction(() => {
+      db.exec("ALTER TABLE open_book_requests RENAME TO open_book_requests_old");
+      db.exec(SCHEMA);
+      db.exec(`INSERT INTO open_book_requests (book, title, authors, page_url, license, state, detail, links, staged_id, sha256, requested_by, requested_at, updated_at)
+        SELECT 'otl:' || otl_id, title, authors, page_url, license, state, detail, links, staged_id, sha256, requested_by, requested_at, updated_at FROM open_book_requests_old`);
+      db.exec("DROP TABLE open_book_requests_old");
+    })();
   }
   db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(String(DATA_SCHEMA_VERSION));
   return db;

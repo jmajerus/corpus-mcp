@@ -1,8 +1,8 @@
 /**
- * Downloads from publishers' sites for open textbooks (src/open-books.ts). The addresses come from a public
- * catalogue and from web pages, and this server sits on a LAN whose services trust each other, so a request
- * goes only to a public IPv4 address over HTTPS: the address is checked as the connection is made, on every
- * redirect, so a name that resolves (or re-resolves) to the LAN is never connected to.
+ * Downloads for open books (src/open-books.ts, src/oapen.ts), from publishers' sites and OAPEN. The addresses
+ * come from public catalogues and from web pages, and this server sits on a LAN whose services trust each
+ * other, so a request goes only to a public IPv4 address over HTTPS: the address is checked as the connection
+ * is made, on every redirect, so a name that resolves (or re-resolves) to the LAN is never connected to.
  */
 import dns from "node:dns";
 import https from "node:https";
@@ -72,29 +72,35 @@ export type PublicFile =
 
 const MAX_HTML_BYTES = 3 * 1024 * 1024;
 
-/** Fetches an address, following at most eight redirects. A PDF is read up to `maxBytes`, and a web page's first 3 MB; with `text`, so is anything else. */
-export async function fetchPublic(raw: string | URL, opts: { maxBytes: number; signal: AbortSignal; text?: boolean }): Promise<PublicFile> {
+/**
+ * Opens an address, following at most eight redirects, each checked as the first was. The response is the
+ * caller's to read or close.
+ */
+export async function openPublic(raw: string | URL, signal: AbortSignal): Promise<{ url: URL; res: PublicResponse }> {
   let url = publicUrl(raw);
   if (!url) throw new Error(`Not an address that can be downloaded from: ${String(raw)}`);
   for (let hops = 0; ; hops++) {
-    const res = await publicNet.open(url, opts.signal);
+    const res = await publicNet.open(url, signal);
     const location = res.headers.location;
-    if (res.status >= 300 && res.status < 400 && typeof location === "string") {
-      res.close();
-      const next = publicUrl(location, url);
-      if (!next) throw new Error(`${url.hostname} redirected to an address that can't be downloaded from`);
-      if (hops >= 8) throw new Error(`${url.hostname} redirected too many times`);
-      url = next;
-      continue;
-    }
-    if (res.status < 200 || res.status >= 300) {
-      res.close();
-      if ([401, 402, 403, 429, 451].includes(res.status)) return { kind: "refused", url, status: res.status };
-      if (res.status === 404 || res.status === 410) return { kind: "missing", url, status: res.status };
-      throw new Error(`${url.hostname} answered HTTP ${res.status}`);
-    }
-    return readFile(res, url, opts.maxBytes, opts.text);
+    if (res.status < 300 || res.status >= 400 || typeof location !== "string") return { url, res };
+    res.close();
+    const next = publicUrl(location, url);
+    if (!next) throw new Error(`${url.hostname} redirected to an address that can't be downloaded from`);
+    if (hops >= 8) throw new Error(`${url.hostname} redirected too many times`);
+    url = next;
   }
+}
+
+/** Fetches an address, following at most eight redirects. A PDF is read up to `maxBytes`, and a web page's first 3 MB; with `text`, so is anything else. */
+export async function fetchPublic(raw: string | URL, opts: { maxBytes: number; signal: AbortSignal; text?: boolean }): Promise<PublicFile> {
+  const { url, res } = await openPublic(raw, opts.signal);
+  if (res.status < 200 || res.status >= 300) {
+    res.close();
+    if ([401, 402, 403, 429, 451].includes(res.status)) return { kind: "refused", url, status: res.status };
+    if (res.status === 404 || res.status === 410) return { kind: "missing", url, status: res.status };
+    throw new Error(`${url.hostname} answered HTTP ${res.status}`);
+  }
+  return readFile(res, url, opts.maxBytes, opts.text);
 }
 
 async function readFile(res: PublicResponse, url: URL, maxBytes: number, text = false): Promise<PublicFile> {

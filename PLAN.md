@@ -1187,13 +1187,13 @@ papers, because papers aren't added until they can be searched and cited.
 - Should holdings' `find_work` hint at a paper held in both Calibre and
   Zotero, once stage 1 can tell?
 
-## Open textbooks (built 2026-12-11)
+## Open books (built 2026-12-11; OAPEN 2026-12-12)
 
 **Why.** Research keeps reaching subjects the library is thin on. The Open Textbook Library (OTL) lists
-free textbooks for many of them.
+free textbooks for many of them, and OAPEN open-access academic books for more.
 
 **What.** `find_open_books` and `request_open_book`, and `/admin/open-books` for a person
-([how it works](docs/admin-ui.md#open-textbooks-adminopen-books)). Decisions:
+([how it works](docs/admin-ui.md#open-books-adminopen-books)). Decisions:
 
 - **A person adds each book.** A download only stages a file on the Upload page, so corpus-mcp still
   writes to Calibre only through a job a person previews and applies.
@@ -1205,9 +1205,23 @@ free textbooks for many of them.
 - **One catalogue file.** OTL's CSV replaced the 200-page JSON crawl the cover lookup used, which ignored
   the two-minute crawl delay in OTL's robots.txt.
 
-**Next, if wanted.** OTL is mostly introductory: a search for "dehumanization" or "moral injury" finds nothing
-in it. Open-access scholarly books (OAPEN, DOAB) would serve research better. Their search APIs refused this
-network (HTTP 403, 2026-12-11), so that would start from OAPEN's published metadata files.
+**OAPEN (2026-12-12).** OTL is mostly introductory: a search for "dehumanization" or "moral injury" finds
+nothing in it, while OAPEN has 25 books on dehumanization. OAPEN's search API refused this network (HTTP 403),
+and its web pages sit behind a bot check (Anubis). Decisions:
+
+- **Its published export, not its search.** The 110 MB CSV export is downloaded every two weeks into a
+  SQLite search index beside data.db (`src/oapen.ts`), read a piece at a time and written in small
+  transactions, so requests keep being answered (the real export: 36,433 books in 8 s, the event loop held at
+  most 31 ms). The download runs in the background; until it is done, searches answer from OTL with a note.
+- **The bot check is respected.** Nothing opens OAPEN's pages. A book's files come from OAI-PMH, OAPEN's
+  interface for harvesters, and the PDF from `/bitstream/`, which serves files to anyone. The export's own link
+  is a fallback: it is usually the PDF's thumbnail, not the PDF.
+- **Ids across catalogues.** Books are named `otl:<id>` and `oapen:<handle number>`; the requests table was
+  rekeyed (data schema 19). `request_open_book` still takes `otl_id` for one release.
+
+**Next, if wanted.** DOAB (about 80,000 books, a superset of OAPEN) links mostly to publishers' sites, which
+brings back OTL's refusals; add it only if OAPEN misses too much. Project Gutenberg suits public-domain primary
+sources, as EPUB.
 
 ## Known issues
 

@@ -31,8 +31,8 @@ Both are set where each tool is registered, in [`src/server.ts`](../src/server.t
 | `add_provisional_term` | Add a provisional term | ✓ | Proposes a term to terminology-mcp, copied from a reference-vocabulary term (`source`); usable for tagging at once, provisional until its owner confirms it there. |
 | `tagging_worklist` | Get books to tag | | Books still without a tag proposal, with the context needed to choose tags. |
 | `propose_tags` | Propose tags for a book | ✓ | Proposes 1–3 vocabulary tags for a book, for a person to review. |
-| `find_open_books` | Find open textbooks | | Searches the [Open Textbook Library](https://open.umn.edu/opentextbooks)'s catalogue for a subject the library is thin on, and says which books are already held. See [Open textbooks](admin-ui.md#open-textbooks-adminopen-books). |
-| `request_open_book` | Request an open textbook | ✓ | Downloads one of those books' PDFs to the Upload page, where a person reviews and adds it, or says why a person has to download it. |
+| `find_open_books` | Find open books | | Searches two catalogues of free books for a subject the library is thin on, the [Open Textbook Library](https://open.umn.edu/opentextbooks)'s college textbooks and [OAPEN](https://library.oapen.org)'s academic books, and says which books are already held. See [Open books](admin-ui.md#open-books-adminopen-books). |
+| `request_open_book` | Request an open book | ✓ | Downloads one of those books' PDFs to the Upload page, where a person reviews and adds it, or says why a person has to download it. |
 | `status` | Corpus status | | Reports index freshness, counts, books that failed, have no text layer, or have no outline, which books are ready for a citekey, and the ISBNs, years, authors, and titles books print that Calibre lacks. |
 
 Quotes are kept in quote-mcp, which has its own tools (`add_quote`,

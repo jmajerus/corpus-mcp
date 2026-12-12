@@ -81,7 +81,7 @@ function coverHtml(it, idx) {
 function sourceHtml(it) {
   const s = it.source;
   if (!s) return "";
-  return '<p class="note">Downloaded for <a href="' + esc(s.page_url) + '" target="_blank" rel="noopener">' + esc(s.title) + "</a> in the Open Textbook Library" + (s.license ? " (" + esc(s.license) + ")" : "") + ".</p>" +
+  return '<p class="note">Downloaded for <a href="' + esc(s.page_url) + '" target="_blank" rel="noopener">' + esc(s.title) + "</a> " + (s.kind === "oapen" ? "from OAPEN" : "in the Open Textbook Library") + (s.license ? " (" + esc(s.license) + ")" : "") + ".</p>" +
     (s.notes || []).map((n) => '<p class="warning">' + esc(n) + "</p>").join("");
 }
 const actionable = (it) => canWrite && !it.blockers.length && !pending(it) && (it.draft.action === "add_book" || it.draft.action === "add_format");
