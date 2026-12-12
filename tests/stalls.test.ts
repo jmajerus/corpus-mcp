@@ -22,6 +22,13 @@ it("identifies non-MCP work that overlaps a stall", async () => {
     expect(log.mock.calls[0][0]).toContain("event loop held for 65.0s; main-thread CPU");
     expect(log.mock.calls[0][0]).toContain("HTTP request POST /api/verify took 66.0s");
     expect(log.mock.calls[0][0]).toContain("background task terminology sync in flight for 66.0s");
+
+    now += 66_000;
+    for (let i = 0; i < 20; i++) timed("HTTP request", "GET /health", () => {});
+    vi.advanceTimersByTime(1_000);
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls[1][0]).toContain("background task terminology sync in flight for 132.0s");
+    expect(log.mock.calls[1][0]).toContain("; 1 more");
   } finally {
     stop();
     sync.resolve();

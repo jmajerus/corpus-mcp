@@ -64,8 +64,9 @@ export function watchStalls(log: (line: string) => void = (line) => console.erro
       const cpuTime = cpu && previousCpu
         ? seconds((cpu.user + cpu.system - previousCpu.user - previousCpu.system) / 1000)
         : "unavailable";
-      const work = [...running, ...finished.filter((c) => (c.ended ?? now) >= last)];
-      const during = work.slice(-RECENT_WORK_LIMIT)
+      // Keep the oldest in-flight work first, then fill the remaining slots with recent completions.
+      const work = [...running, ...finished.filter((c) => (c.ended ?? now) >= last).reverse()];
+      const during = work.slice(0, RECENT_WORK_LIMIT)
         .map((c) => `${c.kind} ${c.name} ${c.ended === undefined ? `in flight for ${seconds(now - c.started)}` : `took ${seconds(c.ended - c.started)}`}${c.args}`);
       if (work.length > during.length) during.push(`${work.length - during.length} more`);
       log(`event loop held for ${seconds(held)}; main-thread CPU since previous tick: ${cpuTime}; overlapping work: ${during.join("; ") || "none recorded"}`);
