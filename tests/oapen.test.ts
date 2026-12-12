@@ -78,6 +78,29 @@ describe("OAPEN's catalogue", () => {
     } finally { catalogue.db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it("shows a book OAPEN lists many times once, however many copies come first, and keeps titles in other scripts apart", async () => {
+    const dir = tempDir(), file = path.join(dir, "oapen.db");
+    const copies: OapenRow[] = Array.from({ length: 15 }, (_, i) => ({ handle: 1000 + i, "dc.title": "Dehumanization", "dc.contributor.author": "Roe, Ann", "dc.date.issued": "2020", "dc.language": "English[eng]" }));
+    const others: OapenRow[] = [
+      { handle: 2001, "dc.title": "War and Memory", "dc.description.abstract": "On dehumanization in war.", "dc.date.issued": "2020", "dc.language": "English[eng]" },
+      { handle: 2002, "dc.title": "Borders", "dc.description.abstract": "Dehumanization at the border.", "dc.date.issued": "2021", "dc.language": "English[eng]" },
+      // Greek titles, the same year and no author: two books, not one.
+      { handle: 3001, "dc.title": "Απανθρωποποίηση", "dc.subject.other": "dehumanization", "dc.date.issued": "2019", "dc.language": "Greek[gre]" },
+      { handle: 3002, "dc.title": "Πόλεμος", "dc.subject.other": "dehumanization", "dc.date.issued": "2019", "dc.language": "Greek[gre]" },
+    ];
+    const one = (text: string) => (async function* () { yield Buffer.from(text); })();
+    expect(await buildOapenCatalogue(file, one(oapenCsv([...copies, ...others])))).toBe(19);
+    const Database = (await import("better-sqlite3")).default;
+    const catalogue = { db: new Database(file, { readonly: true }), fetched_at: "2026-12-01T00:00:00Z", books: 19 };
+    try {
+      const [first, ...rest] = searchOapen(catalogue, "dehumanization", 3, "English").map(h => h.book.id);
+      expect(first).toBeGreaterThanOrEqual(1000);
+      expect(first).toBeLessThan(1015);
+      expect(rest.sort((a, b) => a - b)).toEqual([2001, 2002]);
+      expect(searchOapen(catalogue, "dehumanization", 10, "Greek").map(h => h.book.id).sort((a, b) => a - b)).toEqual([3001, 3002]);
+    } finally { catalogue.db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("refuses a file that isn't the catalogue", async () => {
     const file = path.join(tempDir(), "oapen.db");
     const one = (text: string) => (async function* () { yield Buffer.from(text); })();

@@ -122,21 +122,34 @@ export function searchCatalogue(catalogue: OtlCatalogue, query: string, limit: n
 }
 
 /**
+ * What makes two OAPEN records one book: the same title, in whatever script, year and first author's
+ * surname. Null for a title with no letters or digits, which is never taken for another book.
+ */
+function sameBookKey(book: OapenBook): string | null {
+  const title = book.title.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  return title ? `${title}|${book.year ?? ""}|${book.authors[0]?.split(/\s+/).at(-1)?.toLowerCase() ?? ""}` : null;
+}
+
+/**
  * OAPEN books for a subject, best first; with `language` ("English", "en", "eng"), only those in it. OAPEN
- * lists some books twice; only the first of the same title, year and first author is kept.
+ * lists some books more than once; only the first of each is kept, and more are looked up until there are
+ * `limit` different books or no more match.
  */
 export function searchOapen(catalogue: OapenCatalogue, query: string, limit: number, language?: string): { book: OapenBook; match: Match }[] {
   const filter = language ? { join: "books ON books.id = books_fts.rowid", where: "instr(books.languages, ?) > 0", params: [languageKey(language)] } : undefined;
-  const seen = new Set<string>();
-  return searchIndex(catalogue.db, "books_fts", wordsOf(query), limit + 10, filter)
-    .flatMap(({ id, match }) => {
+  const words = wordsOf(query);
+  for (let wanted = limit + 10; ; wanted *= 2) {
+    const hits = searchIndex(catalogue.db, "books_fts", words, wanted, filter);
+    const seen = new Set<string>();
+    const books = hits.flatMap(({ id, match }) => {
       const book = oapenBook(catalogue, id);
-      const same = book && `${titleKey(book.title)}|${book.year}|${book.authors[0]?.split(/\s+/).at(-1)?.toLowerCase() ?? ""}`;
-      if (!book || seen.has(same!)) return [];
-      seen.add(same!);
+      const key = book && sameBookKey(book);
+      if (!book || (key && seen.has(key))) return [];
+      if (key) seen.add(key);
       return [{ book, match }];
-    })
-    .slice(0, limit);
+    });
+    if (books.length >= limit || hits.length < wanted || wanted >= MOST_WORDS_POOL) return books.slice(0, limit);
+  }
 }
 
 /** The first of each list, then the second of each, and so on. */
