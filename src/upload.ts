@@ -151,15 +151,13 @@ export interface StagedUploadRecord {
 }
 
 /** Where a file came from, when it was downloaded for this library (src/open-books.ts). */
-export interface StagedSource {
-  kind: "otl";
-  otl_id: number;
+export type StagedSource = ({ kind: "otl"; otl_id: number } | { kind: "oapen"; handle: string }) & {
   title: string;
   page_url: string;
   license: string | null;
   /** What looks wrong with the file, for the person reviewing it. */
   notes: string[];
-}
+};
 
 export function uploadDir(config: Pick<Config, "dataDbPath">): string {
   return path.join(path.dirname(config.dataDbPath), "uploads");

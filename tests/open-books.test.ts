@@ -1,3 +1,4 @@
+import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -10,6 +11,7 @@ import type { Config } from "../src/config.js";
 import { openDataStore } from "../src/data.js";
 import { openDatabase } from "../src/db.js";
 import { scanLibraries } from "../src/indexer.js";
+import { resetOapen, oapenSettled } from "../src/oapen.js";
 import { OpenBooks, pagePdfs, pdfNotes, searchCatalogue, searchWords } from "../src/open-books.js";
 import { type OtlCatalogue, otlCatalogue, otlNet, parseCsv, parseOtlCsv } from "../src/otl.js";
 import { fetchPublic, isPublicAddress, publicLookup, publicNet, publicUrl } from "../src/public-fetch.js";
@@ -19,6 +21,7 @@ import { Vocabulary } from "../src/vocabulary.js";
 import { OPEN_BOOKS_HTML } from "../src/web/open-books.js";
 import { UPLOAD_HTML } from "../src/web/upload.js";
 import { makeLibrary, makePdf, tempDir } from "./fixtures.js";
+import { OAPEN_ROWS, bitstream, oapenCsv } from "./oapen-fixtures.js";
 
 const HEADER = "Otl id,Title,Copyright year,Contributors,Publisher,Description,License,ISBN10,ISBN13,Library URL,Subject 1,Subject 2,Type 1,URL 1,Price 1,Type 2,URL 2,Price 2";
 const page = (slug: string) => `https://open.umn.edu/opentextbooks/textbooks/${slug}`;
@@ -58,7 +61,7 @@ beforeEach(() => {
     };
   };
 });
-afterEach(() => { otlNet.fetch = realFetch; publicNet.open = realOpen; });
+afterEach(async () => { await oapenSettled(); resetOapen(); otlNet.fetch = realFetch; publicNet.open = realOpen; });
 
 describe("the Open Textbook Library catalogue", () => {
   it("reads CSV fields that hold commas, quotes and line breaks", () => {
@@ -213,16 +216,19 @@ describe("requests", () => {
   afterEach(async () => { books.stop(); await books.settled(); c.db.close(); c.data.close(); fs.rmSync(root, { recursive: true, force: true }); });
 
   it("finds books, saying which the library has", async () => {
-    const { results, catalogue } = await books.find({ query: "networks" });
-    expect(catalogue.books).toBe(5);
-    expect(results).toEqual([expect.objectContaining({ otl_id: 3, title: "Networks", library_book: "main:1", request: null, has_pdf: true })]);
-    await expect(books.request({ otl_id: 3 })).rejects.toThrow(/already has this book: main:1/);
-    await expect(books.request({ otl_id: 99 })).rejects.toThrow(/No book 99/);
+    const { results, catalogues } = await books.find({ query: "networks" });
+    expect(catalogues[0]).toMatchObject({ source: "otl", books: 5 });
+    expect(results).toEqual([expect.objectContaining({ book: "otl:3", source: "otl", title: "Networks", library_book: "main:1", request: null, has_pdf: true })]);
+    await expect(books.request({ book: "otl:3" })).rejects.toThrow(/already has this book: main:1/);
+    await expect(books.request({ book: "otl:99" })).rejects.toThrow(/No book otl:99/);
+    await expect(books.request({ book: "isbn:99" })).rejects.toThrow(/isn't a book from find_open_books/);
+    await expect(books.request({})).rejects.toThrow(/Say which book/);
   });
 
   it("stages a download under the catalogue's title and authors, for a person to add", async () => {
+    // otl_id is the old name for an OTL book's id.
     const asked = await books.request({ otl_id: 1 }, "me@example.com");
-    expect(asked).toMatchObject({ state: "staged", title: "Foundations of Epidemiology", requested_by: "me@example.com", library_book: null });
+    expect(asked).toMatchObject({ book: "otl:1", source: "otl", state: "staged", title: "Foundations of Epidemiology", requested_by: "me@example.com", library_book: null });
     expect(asked.next).toMatch(/Upload page/);
     const [staged] = listStagedUploads(c, config).items;
     expect(staged).toMatchObject({ filename: "Foundations of Epidemiology - Marit Bovbjerg.pdf", sha256: sha(epi), staged_by: "me@example.com", draft: { title: "Foundations of Epidemiology", authors: ["Marit Bovbjerg"], year: 2020, action: "add_book" },
@@ -231,13 +237,13 @@ describe("requests", () => {
 
     // Asking again only reports on it; once it leaves staging without reaching the library, so does that.
     const before = asked.updated_at;
-    expect(await books.request({ otl_id: 1, retry: true })).toMatchObject({ state: "staged", updated_at: before });
+    expect(await books.request({ book: "otl:1", retry: true })).toMatchObject({ state: "staged", updated_at: before });
     removeStagedUpload(config, staged.id);
     expect(books.list()[0].state).toBe("removed");
   });
 
   it("says a book is in the library once it has been added", async () => {
-    await books.request({ otl_id: 1 });
+    await books.request({ book: "otl:1" });
     removeStagedUpload(config, listStagedUploads(c, config).items[0].id, { applied: true });
     const db = openDatabase(config.dbPath);
     db.prepare("UPDATE books SET sha256 = ? WHERE id = 'main:1'").run(sha(epi));
@@ -247,44 +253,46 @@ describe("requests", () => {
 
   it("leaves a book whose publisher refuses to the owner, without asking again unless told to", async () => {
     sites["https://refuses.example.com/stats"] = [403, {}, "no"];
-    const refused = await books.request({ otl_id: 2 });
+    const refused = await books.request({ book: "otl:2" });
     expect(refused).toMatchObject({ state: "manual", detail: "refuses.example.com refuses automated downloads (HTTP 403).", links: ["https://refuses.example.com/stats"] });
-    await books.request({ otl_id: 2 });
+    await books.request({ book: "otl:2" });
     expect(asked).toEqual(["https://refuses.example.com/stats"]);
-    await books.request({ otl_id: 2, retry: true });
+    await books.request({ book: "otl:2", retry: true });
     expect(asked).toHaveLength(2);
 
     const mine = longPdf("Statistics for Everyone");
-    await expect(books.attach(2, Buffer.from("<html>"), "me@example.com")).rejects.toThrow(/isn't a PDF/);
-    expect(await books.attach(2, mine, "me@example.com")).toMatchObject({ state: "staged" });
+    await expect(books.attach("otl:2", Buffer.from("<html>"), "me@example.com")).rejects.toThrow(/isn't a PDF/);
+    expect(await books.attach("otl:2", mine, "me@example.com")).toMatchObject({ state: "staged" });
     expect(listStagedUploads(c, config).items[0]).toMatchObject({ sha256: sha(mine), draft: { title: "Statistics for Everyone", authors: ["Ann Author", "Ed Itor"] } });
   });
 
   it("follows a book's page to its PDF, but not past several, or a missing one", async () => {
     sites["https://press.example.org/cognitive"] = '<html><a href="/files/cog.pdf">PDF</a></html>';
     sites["https://press.example.org/files/cog.pdf"] = longPdf("Cognitive Psychology");
-    expect(await books.request({ otl_id: 5 })).toMatchObject({ state: "staged" });
+    expect(await books.request({ book: "otl:5" })).toMatchObject({ state: "staged" });
     removeStagedUpload(config, listStagedUploads(c, config).items[0].id);
     sites["https://press.example.org/cognitive"] = '<html><a href="/files/1.pdf">1</a><a href="/files/2.pdf">2</a></html>';
-    expect(await books.request({ otl_id: 5, retry: true })).toMatchObject({ state: "manual", detail: expect.stringMatching(/2 PDFs/) });
+    expect(await books.request({ book: "otl:5", retry: true })).toMatchObject({ state: "manual", detail: expect.stringMatching(/2 PDFs/) });
     sites["https://press.example.org/cognitive"] = "<html>Read online</html>";
-    expect(await books.request({ otl_id: 5, retry: true })).toMatchObject({ state: "manual", detail: expect.stringMatching(/No PDF was found/) });
-    expect(await books.request({ otl_id: 4 })).toMatchObject({ state: "manual", detail: expect.stringMatching(/lists no PDF/), links: ["https://press.example.org/b4", page("b4")] });
+    expect(await books.request({ book: "otl:5", retry: true })).toMatchObject({ state: "manual", detail: expect.stringMatching(/No PDF was found/) });
+    expect(await books.request({ book: "otl:4" })).toMatchObject({ state: "manual", detail: expect.stringMatching(/lists no PDF/), links: ["https://press.example.org/b4", page("b4")] });
   });
 
   it("reports a site that can't be reached as failed, which can be tried again", async () => {
     delete sites["https://press.example.org/epi.pdf"];
-    expect(await books.request({ otl_id: 1 })).toMatchObject({ state: "failed", detail: "press.example.org couldn't be reached (ENOTFOUND)." });
+    expect(await books.request({ book: "otl:1" })).toMatchObject({ state: "failed", detail: "press.example.org couldn't be reached (ENOTFOUND)." });
+    sites["https://press.example.org/epi.pdf"] = [503, {}, "No server is available to handle this request."];
+    expect(await books.request({ book: "otl:1", retry: true })).toMatchObject({ state: "failed", detail: "press.example.org answered HTTP 503, a problem on its side, which may pass." });
     sites["https://press.example.org/epi.pdf"] = epi;
-    expect(await books.request({ otl_id: 1, retry: true })).toMatchObject({ state: "staged", detail: null });
+    expect(await books.request({ book: "otl:1", retry: true })).toMatchObject({ state: "staged", detail: null });
   });
 
   it("keeps a dismissed book dismissed for an agent, and lets a person ask again", async () => {
     sites["https://refuses.example.com/stats"] = [403, {}, "no"];
-    await books.request({ otl_id: 2 });
-    expect(books.dismiss(2)).toEqual({ dismissed: true });
-    expect(await books.request({ otl_id: 2, retry: true })).toMatchObject({ state: "dismissed" });
-    expect(await books.request({ otl_id: 2, retry: true }, "me", { person: true })).toMatchObject({ state: "manual" });
+    await books.request({ book: "otl:2" });
+    expect(books.dismiss("otl:2")).toEqual({ dismissed: true });
+    expect(await books.request({ book: "otl:2", retry: true })).toMatchObject({ state: "dismissed" });
+    expect(await books.request({ book: "otl:2", retry: true }, "me", { person: true })).toMatchObject({ state: "manual" });
   });
 
   it("answers before a slow download ends, drops one dismissed meanwhile, and waits while an upload is applied", async () => {
@@ -292,24 +300,116 @@ describe("requests", () => {
     let release = () => {};
     const held = new Promise<void>(done => { release = done; });
     publicNet.open = async (url, signal) => { await held; return open(url, signal); };
-    expect(await books.request({ otl_id: 1 }, null, { waitMs: 5 })).toMatchObject({ state: "downloading" });
-    expect(await books.request({ otl_id: 5 }, null, { waitMs: 5 })).toMatchObject({ state: "queued" });
-    books.dismiss(5);
+    expect(await books.request({ book: "otl:1" }, null, { waitMs: 5 })).toMatchObject({ state: "downloading" });
+    expect(await books.request({ book: "otl:5" }, null, { waitMs: 5 })).toMatchObject({ state: "queued" });
+    books.dismiss("otl:5");
     c.writesPaused = "Book upload is running.";
-    await expect(books.request({ otl_id: 2 })).rejects.toThrow("Book upload is running.");
+    await expect(books.request({ book: "otl:2" })).rejects.toThrow("Book upload is running.");
     release();
     await new Promise(done => setTimeout(done, 50));
     expect(listStagedUploads(c, config).items).toEqual([]);
     c.writesPaused = undefined;
     await books.settled();
     expect(listStagedUploads(c, config).items).toHaveLength(1);
-    expect(books.list().map(r => [r.otl_id, r.state]).sort()).toEqual([[1, "staged"], [5, "dismissed"]]);
+    expect(books.list().map(r => [r.book, r.state]).sort()).toEqual([["otl:1", "staged"], ["otl:5", "dismissed"]]);
   });
 
   it("offers downloads a restart cut short again", () => {
-    c.data.prepare("INSERT INTO open_book_requests (otl_id, title, authors, page_url, state, links, requested_at, updated_at) VALUES (1, 'T', '[]', 'u', 'downloading', '[]', 'a', 'a')").run();
+    c.data.prepare("INSERT INTO open_book_requests (book, title, authors, page_url, state, links, requested_at, updated_at) VALUES ('otl:1', 'T', '[]', 'u', 'downloading', '[]', 'a', 'a')").run();
     books.recover();
     expect(books.list()[0]).toMatchObject({ state: "failed", detail: "The server restarted during the download." });
+  });
+
+  it("keeps requests made before OAPEN, under their new ids", () => {
+    const file = path.join(root, "old.db");
+    const old = new Database(file);
+    old.exec(`CREATE TABLE open_book_requests (otl_id INTEGER PRIMARY KEY, title TEXT NOT NULL, authors TEXT NOT NULL, page_url TEXT NOT NULL, license TEXT,
+      state TEXT NOT NULL CHECK (state IN ('queued', 'downloading', 'staged', 'manual', 'failed', 'dismissed')), detail TEXT, links TEXT NOT NULL, staged_id TEXT, sha256 TEXT,
+      requested_by TEXT, requested_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO open_book_requests VALUES (7, 'T', '[]', 'u', NULL, 'manual', 'refused', '["l"]', NULL, NULL, 'me', 'a', 'b');`);
+    old.close();
+    const data = openDataStore(file);
+    try {
+      expect(data.prepare("SELECT book, state, detail, links, requested_by FROM open_book_requests").all()).toEqual([{ book: "otl:7", state: "manual", detail: "refused", links: '["l"]', requested_by: "me" }]);
+    } finally { data.close(); }
+  });
+
+  describe("from OAPEN", () => {
+    const EXPORT = "https://library.oapen.org/download-export?format=csv";
+    const handlePage = (id: number) => `https://library.oapen.org/handle/20.500.12657/${id}`;
+    const oai = (id: number) => {
+      const url = new URL("https://library.oapen.org/oai/request");
+      url.searchParams.set("verb", "GetRecord");
+      url.searchParams.set("metadataPrefix", "ore");
+      url.searchParams.set("identifier", `oai:library.oapen.org:20.500.12657/${id}`);
+      return url.href;
+    };
+    const ore = (...files: [string, string][]) => `<OAI-PMH><GetRecord>${files.map(([url, type]) =>
+      `<atom:link rel="http://www.openarchives.org/ore/terms/aggregates" href="${url}" title="${url.split("/").at(-1)}" type="${type}"/>`).join("")}</GetRecord></OAI-PMH>`;
+    const ready = async () => {
+      sites[EXPORT] = oapenCsv(OAPEN_ROWS);
+      await books.find({ query: "anything" });
+      await oapenSettled();
+    };
+
+    it("downloads its catalogue in the background, and then searches it with the other, each one's best in turn", async () => {
+      sites[EXPORT] = oapenCsv([...OAPEN_ROWS, { handle: 7, "dc.title": "Epidemiology of War", "dc.contributor.author": "Doe, Jane", "dc.language": "English[eng]" }]);
+      const open = publicNet.open;
+      let release = () => {};
+      const gate = new Promise<void>(done => { release = done; });
+      publicNet.open = async (url, signal) => { if (url.href === EXPORT) await gate; return open(url, signal); };
+      const first = await books.find({ query: "epidemiology" });
+      expect(first.catalogues).toEqual([expect.objectContaining({ source: "otl", books: 5 }), expect.objectContaining({ source: "oapen", books: null, note: expect.stringMatching(/being downloaded/) })]);
+      expect(first.results.map(r => r.book)).toEqual(["otl:1", "otl:2"]);
+      await expect(books.find({ query: "epidemiology", source: "oapen" })).rejects.toThrow(/being downloaded/);
+      await expect(books.request({ book: "oapen:7" })).rejects.toThrow(/being downloaded/);
+      release();
+      await oapenSettled();
+      const found = await books.find({ query: "epidemiology" });
+      expect(found.catalogues[1]).toMatchObject({ source: "oapen", books: 4 });
+      expect(found.results.map(r => r.book)).toEqual(["otl:1", "oapen:7", "otl:2"]);
+      expect(found.results[1]).toMatchObject({ source: "oapen", authors: ["Jane Doe"], languages: ["English"], has_pdf: null, page_url: handlePage(7) });
+      expect((await books.find({ query: "dehumanization", language: "German" })).results.map(r => r.book)).toEqual(["oapen:41"]);
+      expect(asked.filter(u => u === EXPORT)).toHaveLength(1);
+    });
+
+    it("downloads the one PDF OAPEN lists for a book, from OAPEN's own site and not its pages", async () => {
+      await ready();
+      sites[oai(87674)] = ore([bitstream(87674, "spaces.pdf"), "application/pdf"]);
+      const pdf = longPdf("Spaces: Exploring Spatial Experiences");
+      sites[bitstream(87674, "spaces.pdf")] = pdf;
+      expect(await books.request({ book: "oapen:87674" }, "me@example.com")).toMatchObject({ book: "oapen:87674", source: "oapen", state: "staged", license: "All rights reserved" });
+      expect(listStagedUploads(c, config).items[0]).toMatchObject({
+        sha256: sha(pdf), draft: { title: "Spaces: Exploring Spatial Experiences", authors: ["Ian Christie"], year: 2024 },
+        source: { kind: "oapen", handle: "20.500.12657/87674", page_url: handlePage(87674), notes: [] },
+      });
+      expect(asked.filter(u => u.includes("/handle/"))).toEqual([]);
+    });
+
+    it("leaves a book in several PDFs, one only in EPUB, or one OAPEN holds no file of to a person", async () => {
+      await ready();
+      const [one, two, epub] = [bitstream(87674, "part1.pdf"), bitstream(87674, "part2.pdf"), bitstream(87674, "spaces.epub")];
+      sites[oai(87674)] = ore([one, "application/pdf"], [two, "application/pdf"]);
+      expect(await books.request({ book: "oapen:87674" })).toMatchObject({ state: "manual", detail: expect.stringMatching(/2 PDFs/), links: [one, two, handlePage(87674)] });
+      sites[oai(87674)] = ore([epub, "application/epub+zip"]);
+      expect(await books.request({ book: "oapen:87674", retry: true })).toMatchObject({ state: "manual", detail: expect.stringMatching(/only as an EPUB/), links: [epub, handlePage(87674)] });
+      sites[oai(103682)] = ore();
+      expect(await books.request({ book: "oapen:103682" })).toMatchObject({ state: "manual", detail: expect.stringMatching(/holds no file/), links: ["https://doi.org/10.1234/moral", handlePage(103682)] });
+
+      const mine = longPdf("Spaces: Exploring Spatial Experiences");
+      expect(await books.attach("oapen:87674", mine, "me@example.com")).toMatchObject({ state: "staged" });
+    });
+
+    it("uses the catalogue's link when OAPEN can't be asked for the files, and won't take a web page for the PDF", async () => {
+      await ready();
+      sites[oai(103682)] = [403, {}, "no"];
+      sites[bitstream(103682, "moral.pdf")] = longPdf("Moral Injury in Soldiers");
+      expect(await books.request({ book: "oapen:103682" })).toMatchObject({ state: "staged" });
+      expect(await books.request({ book: "oapen:87674" })).toMatchObject({ state: "failed", detail: expect.stringMatching(/couldn't be asked/), links: [handlePage(87674)] });
+      sites[oai(87674)] = ore([bitstream(87674, "spaces.pdf"), "application/pdf"]);
+      sites[bitstream(87674, "spaces.pdf")] = "<html>Making sure you're not a bot!</html>";
+      expect(await books.request({ book: "oapen:87674", retry: true })).toMatchObject({ state: "manual", detail: expect.stringMatching(/web page/), links: [bitstream(87674, "spaces.pdf"), handlePage(87674)] });
+    });
   });
 
   it("serves the tools and the admin page's API, and neither when off", async () => {
@@ -328,23 +428,24 @@ describe("requests", () => {
       expect(tools.find(t => t.name === "find_open_books")?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
       expect(tools.find(t => t.name === "request_open_book")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
       const call = async (name: string, args: Record<string, unknown>) => JSON.parse(((await client.callTool({ name, arguments: args })).content as { text: string }[])[0].text);
-      expect((await call("find_open_books", { query: "epidemiology", limit: 1 })).results).toEqual([expect.objectContaining({ otl_id: 1 })]);
-      expect(await call("request_open_book", { otl_id: 1 })).toMatchObject({ state: "staged", requested_by: "agent" });
+      expect((await call("find_open_books", { query: "epidemiology", limit: 1, source: "otl" })).results).toEqual([expect.objectContaining({ book: "otl:1" })]);
+      expect(await call("request_open_book", { book: "otl:1" })).toMatchObject({ state: "staged", requested_by: "agent" });
+      expect((await client.callTool({ name: "request_open_book", arguments: { book: "otl:1; drop" } })).isError).toBe(true);
 
-      const listed = await (await fetch(`${base}/api/open-books?q=epidemiology`)).json() as any;
-      expect(listed).toMatchObject({ enabled: true, requests: [{ otl_id: 1, state: "staged" }], found: { results: [{ otl_id: 1, request: "staged" }, { otl_id: 2, request: null }] } });
-      expect((await send("/api/open-books/request", { otl_id: "1" })).status).toBe(400);
-      expect((await send("/api/open-books/2/file", longPdf("Statistics"), "text/plain")).status).toBe(400);
-      expect((await send("/api/open-books/2/file", longPdf("Statistics"), "application/octet-stream")).status).toBe(201);
-      expect(await (await send("/api/open-books/dismiss", { otl_id: 2 })).json()).toEqual({ dismissed: true });
-      expect(await (await fetch(`${base}/admin/open-books`)).text()).toContain("<h1>Open textbooks</h1>");
+      const listed = await (await fetch(`${base}/api/open-books?q=epidemiology&source=otl`)).json() as any;
+      expect(listed).toMatchObject({ enabled: true, requests: [{ book: "otl:1", state: "staged" }], found: { results: [{ book: "otl:1", request: "staged" }, { book: "otl:2", request: null }] } });
+      expect((await send("/api/open-books/request", { book: 1 })).status).toBe(400);
+      expect((await send("/api/open-books/otl%3A2/file", longPdf("Statistics"), "text/plain")).status).toBe(400);
+      expect((await send("/api/open-books/otl%3A2/file", longPdf("Statistics"), "application/octet-stream")).status).toBe(201);
+      expect(await (await send("/api/open-books/dismiss", { book: "otl:2" })).json()).toEqual({ dismissed: true });
+      expect(await (await fetch(`${base}/admin/open-books`)).text()).toContain("<h1>Open books</h1>");
     } finally { await client.close(); server.close(); }
 
     const none = await start(false);
     try {
       expect((await none.client.listTools()).tools.map(t => t.name)).not.toContain("find_open_books");
       expect(await (await fetch(`${none.base}/api/open-books`)).json()).toEqual({ enabled: false, requests: [] });
-      expect((await none.send("/api/open-books/request", { otl_id: 1 })).status).toBe(400);
+      expect((await none.send("/api/open-books/request", { book: "otl:1" })).status).toBe(400);
     } finally { await none.client.close(); none.server.close(); }
   });
 

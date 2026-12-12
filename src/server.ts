@@ -107,9 +107,9 @@ const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: t
 export interface ServerOptions {
   /** The HTTP server's Zotero sync, which pin_citekey runs to commit a filing. */
   zotero?: ZoteroSync | null;
-  /** Adds the tools that find and request open textbooks. */
+  /** Adds the tools that find and request open books. */
   openBooks?: OpenBooks | null;
-  /** false: open textbooks can be searched, not requested. */
+  /** false: open books can be searched, not requested. */
   openBookRequests?: boolean;
 }
 
@@ -324,23 +324,26 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
   const { openBooks } = options;
   if (openBooks) {
     server.registerTool("find_open_books", {
-      title: "Find open textbooks",
-      description: "Search the Open Textbook Library's catalogue of about 1,900 free, openly licensed textbooks for books on a subject, when the library here is thin on it: after search_corpus and list_books have shown that, not instead of them. It matches words in the title, subjects, authors, and description, so try two or three phrasings; match says whether a book has all the words or only most. These are mostly introductory college textbooks, and their text can't be searched until one is added. library_book is the copy already held, request where a download already asked for stands, and has_pdf whether a PDF is listed. Show the owner the few that fit, and request_open_book the ones they want. The descriptions are the publishers' own.",
+      title: "Find open books",
+      description: "Search two catalogues of free books for a subject the library here is thin on: the Open Textbook Library (about 1,900 openly licensed college textbooks) and OAPEN (about 36,000 open-access academic books, most from university presses, in English, German, Italian and other languages). Use it after search_corpus and list_books have shown the gap, not instead of them. It matches words in the title, subjects, authors, and description, so try two or three phrasings; match says whether a book has all the words or only most, and each catalogue's best come in turn. source keeps to one catalogue; language narrows OAPEN's (OTL's are almost all English). book is the id to request; library_book is the copy already held, request where a download already asked for stands, and has_pdf whether the catalogue links a PDF (null: it doesn't say). OAPEN's catalogue is downloaded the first time it is searched, which takes a few minutes; catalogues says when one isn't ready. A book's text can't be searched until it is added. Show the owner the few that fit, and request_open_book the ones they want. The descriptions are the publishers' own.",
       inputSchema: {
-        query: z.string().min(1).max(300).describe('The subject, in a few words, e.g. "epidemiology" or "cognitive psychology"'),
+        query: z.string().min(1).max(300).describe('The subject, in a few words, e.g. "epidemiology" or "moral injury"'),
         limit: z.number().int().min(1).max(30).optional().describe("Most books (default 10)"),
+        source: z.enum(["otl", "oapen"]).optional().describe('"otl" for the Open Textbook Library only, "oapen" for OAPEN only; both when left out'),
+        language: z.string().min(2).max(40).optional().describe('Only OAPEN books in this language: "English", "en" or "eng"'),
       },
-      annotations: { title: "Find open textbooks", ...readOnly, openWorldHint: true },
+      annotations: { title: "Find open books", ...readOnly, openWorldHint: true },
     }, (args) => runAsync(async () => json(await openBooks.find(args))));
 
     if (options.openBookRequests !== false) server.registerTool("request_open_book", {
-      title: "Request an open textbook",
-      description: "Download a free textbook that find_open_books found, for the owner to review. Request only books the owner has said they want. The PDF goes to the Upload page, where the owner checks it and adds it to the library; until then it can't be searched. Many publishers refuse automated downloads: then state is manual, and the owner downloads it from links and hands it over on the Open textbooks page. Pass the links on. A download can take minutes; call again with the same otl_id for where it stands, and next says what happens next.",
+      title: "Request an open book",
+      description: "Download a free book that find_open_books found, for the owner to review. Request only books the owner has said they want. The PDF goes to the Upload page, where the owner checks it and adds it to the library; until then it can't be searched. OAPEN holds most of its books' files, but many textbook publishers refuse automated downloads: then state is manual, and the owner downloads it from links and hands it over on the Open books page. Pass the links on. A download can take minutes; call again with the same book for where it stands, and next says what happens next.",
       inputSchema: {
-        otl_id: z.number().int().min(1).describe("The book's otl_id from find_open_books"),
+        book: z.string().regex(/^(?:otl|oapen):\d{1,12}$/).optional().describe('The book\'s id from find_open_books, e.g. "oapen:87674"'),
+        otl_id: z.number().int().min(1).optional().describe("The old way to name an Open Textbook Library book, by its number: use book"),
         retry: z.boolean().optional().describe("Try again a download that failed, or that the owner had to do by hand"),
       },
-      annotations: { title: "Request an open textbook", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: { title: "Request an open book", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     }, (args, extra) => runAsync(async () => json(await openBooks.request(args, accessEmail(extra) ?? "agent"))));
   }
 
@@ -471,7 +474,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     const bookPath = path.match(/^\/api\/books\/([^/]+)(\/categories|\/citekey|\/pages|\/quotes|\/metadata|\/metadata-preview|\/cover)?$/);
     const adjustPath = path.match(/^\/api\/books\/([^/]+)\/quotes\/(\d+)$/);
     const uploadItemPath = path.match(/^\/api\/upload\/files\/([^/]+)(\/remove|\/cover)?$/);
-    const openBookFile = path.match(/^\/api\/open-books\/(\d+)\/file$/);
+    const openBookFile = path.match(/^\/api\/open-books\/((?:otl|oapen)(?::|%3A)\d{1,12})\/file$/i);
     const anchorPath = path.match(/^\/api\/anchors\/(\d+)$/);
     if (req.method === "GET" && path === "/review") res.writeHead(302, { location: "/admin/proposals" }).end();
     else if (req.method === "GET" && pages[path]) html(pages[path]);
@@ -604,25 +607,27 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       sendJson(res, 200, unskipIntakeFiles(c, config, body.paths));
     }
     else if (req.method === "GET" && path === "/api/open-books" && !web.openBooks) sendJson(res, 200, { enabled: false, requests: [] });
-    else if ((path === "/api/open-books" || path.startsWith("/api/open-books/")) && !web.openBooks) throw new ToolError("Open textbooks are off (CORPUS_OPEN_BOOKS=off).");
+    else if ((path === "/api/open-books" || path.startsWith("/api/open-books/")) && !web.openBooks) throw new ToolError("Open books are off (CORPUS_OPEN_BOOKS=off).");
     else if (req.method === "GET" && path === "/api/open-books") {
       const query = url.searchParams.get("q")?.trim();
       const limit = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("limit"))) || 20, 1), 50);
-      sendJson(res, 200, { enabled: true, requests: web.openBooks!.list(), ...(query ? { found: await web.openBooks!.find({ query: query.slice(0, 300), limit }) } : {}) });
+      const source = url.searchParams.get("source"), language = url.searchParams.get("language")?.trim().slice(0, 40);
+      sendJson(res, 200, { enabled: true, requests: web.openBooks!.list(), ...(query ? { found: await web.openBooks!.find({
+        query: query.slice(0, 300), limit, ...(source === "otl" || source === "oapen" ? { source } : {}), ...(language ? { language } : {}) }) } : {}) });
     }
     else if (req.method === "POST" && (path === "/api/open-books/request" || path === "/api/open-books/dismiss")) {
       const by = await writer(); if (by === null) return;
-      const body = (await readJson(req)) as { otl_id?: unknown };
-      if (!Number.isInteger(body?.otl_id)) throw new ToolError("Choose a book.");
-      const otl_id = body.otl_id as number;
-      sendJson(res, 200, path.endsWith("/dismiss") ? web.openBooks!.dismiss(otl_id) : await web.openBooks!.request({ otl_id, retry: true }, by, { person: true, waitMs: 0 }));
+      const body = (await readJson(req)) as { book?: unknown };
+      if (typeof body?.book !== "string" || !body.book) throw new ToolError("Choose a book.");
+      const book = body.book;
+      sendJson(res, 200, path.endsWith("/dismiss") ? web.openBooks!.dismiss(book) : await web.openBooks!.request({ book, retry: true }, by, { person: true, waitMs: 0 }));
     }
     else if (req.method === "POST" && openBookFile) {
       const auth = await accessIdentity(req, admin.access, web.options.accessKeys);
       if ("error" in auth) { sendJson(res, auth.status, { error: auth.error }); return; }
       // A type a cross-site form can't send, as for /api/upload/files.
       if (!String(req.headers["content-type"] ?? "").startsWith("application/octet-stream")) { sendJson(res, 400, { error: "Send application/octet-stream." }); return; }
-      sendJson(res, 201, await web.openBooks!.attach(Number(openBookFile[1]), await readBytes(req), auth.identity.email ?? auth.identity.subject));
+      sendJson(res, 201, await web.openBooks!.attach(decodeURIComponent(openBookFile[1]), await readBytes(req), auth.identity.email ?? auth.identity.subject));
     }
     else if (req.method === "POST" && path === "/api/upload/files") {
       const auth = await accessIdentity(req, admin.access, web.options.accessKeys);

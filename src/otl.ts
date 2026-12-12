@@ -6,6 +6,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { parseCsv } from "./csv.js";
 import { isbn13, validIsbn } from "./isbn.js";
 
 /** A place OTL says a book can be had: "PDF", "Online", "eBook", and so on. */
@@ -85,27 +86,7 @@ export async function otlFetch(raw: string | URL, opts: { accept?: string; max: 
   }
 }
 
-/** The rows of a CSV file (RFC 4180: quoted fields may hold commas, line breaks and doubled quotes). */
-export function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [], field = "", quoted = false;
-  const s = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  const endRow = () => { row.push(field); field = ""; if (row.length > 1 || row[0] !== "") rows.push(row); row = []; };
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (quoted) {
-      if (ch !== '"') field += ch;
-      else if (s[i + 1] === '"') { field += '"'; i++; }
-      else quoted = false;
-    } else if (ch === '"' && field === "") quoted = true;
-    else if (ch === ",") { row.push(field); field = ""; }
-    else if (ch === "\n") endRow();
-    else if (ch === "\r" && s[i + 1] === "\n") continue;
-    else field += ch;
-  }
-  if (field !== "" || row.length) endRow();
-  return rows;
-}
+export { parseCsv };
 
 /** "Calculus - Third Edition" is the title "Calculus" and its edition. A volume stays in the title, which it tells apart. */
 function splitEdition(full: string): { title: string; edition: string | null } {
@@ -207,18 +188,18 @@ function surname(name: string): string {
 }
 
 /**
- * The catalogue entry for a book, or null. An ISBN shared with exactly one entry decides. Otherwise the
+ * The catalogue entry for a book, or null (in any catalogue: OAPEN's too). An ISBN shared with exactly one entry decides. Otherwise the
  * title must be the same (ignoring edition statements); where both sides name authors, a surname must be
  * shared and pick out one entry. Without the full title, the part before a colon will do only with a
  * shared surname. Anything weaker matches nothing, so a book never gets another book's cover.
  */
-export function matchOtl(books: readonly OtlBook[], want: { title: string; authors: string[]; isbns: string[] }): OtlBook | null {
+export function matchOtl<B extends Pick<OtlBook, "title" | "authors" | "isbns">>(books: readonly B[], want: { title: string; authors: string[]; isbns: string[] }): B | null {
   const isbns = new Set(want.isbns.map(i => validIsbn(i)).filter((i): i is string => !!i).map(isbn13));
   const byIsbn = isbns.size ? books.filter(b => b.isbns.some(i => isbns.has(i))) : [];
   if (byIsbn.length === 1) return byIsbn[0];
   const surnames = new Set(want.authors.map(surname).filter(s => s.length > 1));
-  const sharesAuthor = (b: OtlBook) => b.authors.some(a => surnames.has(surname(a)));
-  const pick = (keyOf: (t: string) => string, needAuthor: boolean): OtlBook | null => {
+  const sharesAuthor = (b: B) => b.authors.some(a => surnames.has(surname(a)));
+  const pick = (keyOf: (t: string) => string, needAuthor: boolean): B | null => {
     const key = keyOf(want.title);
     if (key.length < 6) return null;
     const titled = books.filter(b => keyOf(b.title) === key);

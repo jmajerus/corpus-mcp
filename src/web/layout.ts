@@ -13,7 +13,7 @@ const NAV: [NavKey, string, string][] = [
   ["books", "Books", "/admin/books"],
   ["upload", "Upload", "/admin/upload"],
   ["intake", "Intake", "/admin/intake"],
-  ["open-books", "Open textbooks", "/admin/open-books"],
+  ["open-books", "Open books", "/admin/open-books"],
   ["duplicates", "Duplicates", "/admin/duplicates"],
   ["health", "Library health", "/admin/health"],
   ["quotes", "Quotes", "/admin/quotes"],

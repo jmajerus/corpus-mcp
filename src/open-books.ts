@@ -1,21 +1,39 @@
 /**
- * Free textbooks from the Open Textbook Library, for a subject the library is thin on. find searches its
- * catalogue; request downloads a book's PDF in the background and stages it on the Upload page, where a
- * person previews and adds it like any other file: nothing here writes to Calibre.
+ * Free books for a subject the library is thin on, from two catalogues: the Open Textbook Library's college
+ * textbooks (src/otl.ts) and OAPEN's academic books (src/oapen.ts). find searches them; request downloads a
+ * book's PDF in the background and stages it on the Upload page, where a person previews and adds it like
+ * any other file: nothing here writes to Calibre.
  *
- * OTL links to publishers' own sites, and only some lead to a PDF a program may fetch. A site that refuses
- * is left alone (the download isn't disguised as a browser), and the book waits under "manual" with its
- * links, for a person to download and hand over on /admin/open-books.
+ * OTL links to publishers' own sites, and only some lead to a PDF a program may fetch; OAPEN holds most of
+ * its books' files itself. A site that refuses is left alone (the download isn't disguised as a browser),
+ * and the book waits under "manual" with its links, for a person to download and hand over on
+ * /admin/open-books.
  */
 import Database from "better-sqlite3";
 import * as mupdf from "mupdf";
 import path from "node:path";
 import type { Config } from "./config.js";
 import { type IsbnCandidate, isbn13, ownPrintedIsbns } from "./isbn.js";
+import { attribute } from "./markup.js";
+import { OAPEN_HANDLE_PREFIX, type OapenBook, type OapenCatalogue, type OapenFile, languageKey, oapenBook, oapenCatalogue, oapenFiles } from "./oapen.js";
 import { type OtlBook, type OtlCatalogue, matchOtl, otlCatalogue, titleKey } from "./otl.js";
 import { type PublicFile, fetchPublic, publicUrl } from "./public-fetch.js";
 import { type Corpus, ToolError } from "./tools.js";
-import { MAX_STAGED_FILES, MAX_UPLOAD_BYTES, stageUpload, stagedUploadState } from "./upload.js";
+import { MAX_STAGED_FILES, MAX_UPLOAD_BYTES, type StagedSource, stageUpload, stagedUploadState } from "./upload.js";
+
+export type OpenSource = "otl" | "oapen";
+export const SOURCE_NAMES: Record<OpenSource, string> = { otl: "Open Textbook Library", oapen: "OAPEN" };
+
+/** A book in one of the catalogues. */
+export type OpenBook = (OtlBook & { source: "otl" }) | (OapenBook & { source: "oapen" });
+
+/** A book's id across the catalogues: "otl:1234", "oapen:87674". */
+export const bookKey = (book: { source: OpenSource; id: number }) => `${book.source}:${book.id}`;
+
+export function parseBookKey(raw: string): { source: OpenSource; id: number } | null {
+  const m = /^(otl|oapen):(\d{1,12})$/.exec(raw.trim());
+  return m ? { source: m[1] as OpenSource, id: Number(m[2]) } : null;
+}
 
 /** What a request's row holds. */
 type StoredState = "queued" | "downloading" | "staged" | "manual" | "failed" | "dismissed";
@@ -23,12 +41,13 @@ type StoredState = "queued" | "downloading" | "staged" | "manual" | "failed" | "
 export type OpenBookState = StoredState | "added" | "removed";
 
 interface RequestRow {
-  otl_id: number; title: string; authors: string; page_url: string; license: string | null; state: StoredState; detail: string | null;
+  book: string; title: string; authors: string; page_url: string; license: string | null; state: StoredState; detail: string | null;
   links: string; staged_id: string | null; sha256: string | null; requested_by: string | null; requested_at: string; updated_at: string;
 }
 
 export interface OpenBookRequest {
-  otl_id: number; title: string; authors: string[]; page_url: string; license: string | null; state: OpenBookState; detail: string | null;
+  /** Its id, as find_open_books gives it. */
+  book: string; source: OpenSource; title: string; authors: string[]; page_url: string; license: string | null; state: OpenBookState; detail: string | null;
   /** Where a person can download it. */
   links: string[]; library_book: string | null; requested_by: string | null; requested_at: string; updated_at: string;
 }
@@ -38,6 +57,8 @@ const MAX_QUEUED = 10;
 /** A PDF shorter than this may be one chapter. */
 const SHORT_PDF_PAGES = 40;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
+/** How many books that have any of a search's words are ranked to find those with most of them. */
+const MOST_WORDS_POOL = 2000;
 
 // ---------------------------------------------------------------- Searching the catalogue
 
@@ -48,6 +69,29 @@ export function searchWords(query: string): string[] {
   const words = [...new Set(query.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, 20);
   const useful = words.filter(w => !STOPWORDS.has(w));
   return useful.length ? useful : words;
+}
+
+type Match = "all_words" | "most_words";
+
+/**
+ * Ids in a full-text index of title, subjects, authors and description, best first: those with every word,
+ * then, to make up the number, those with most of them. `filter` narrows it, through a table joined to the
+ * index: CROSS JOIN, so SQLite looks words up first and the other table only for the books that have them.
+ */
+function searchIndex(db: Database.Database, table: string, words: string[], limit: number, filter?: { join: string; where: string; params: unknown[] }): { id: number; match: Match }[] {
+  const from = filter ? `${table} CROSS JOIN ${filter.join}` : table, and = filter ? ` AND ${filter.where}` : "", params = filter?.params ?? [];
+  const run = (joiner: string, n: number) => (db.prepare(`SELECT ${table}.rowid FROM ${from} WHERE ${table} MATCH ?${and} ORDER BY bm25(${table}, 10, 5, 3, 1) LIMIT ?`)
+    .pluck().all(words.map(w => `"${w}"`).join(joiner), ...params, n) as number[]);
+  const all = run(" AND ", limit);
+  let most: number[] = [];
+  if (all.length < limit && words.length > 2) {
+    const count = new Map<number, number>();
+    const having = db.prepare(`SELECT ${table}.rowid FROM ${from} WHERE ${table} MATCH ?${and}`).pluck();
+    for (const w of words) for (const id of having.all(`"${w}"`, ...params) as number[]) count.set(id, (count.get(id) ?? 0) + 1);
+    const seen = new Set(all);
+    most = run(" OR ", MOST_WORDS_POOL).filter(id => !seen.has(id) && count.get(id)! > words.length / 2).slice(0, limit - all.length);
+  }
+  return [...all.map(id => ({ id, match: "all_words" as const })), ...most.map(id => ({ id, match: "most_words" as const }))];
 }
 
 const indexes = new WeakMap<OtlCatalogue, { db: Database.Database; byId: Map<number, OtlBook> }>();
@@ -65,22 +109,41 @@ function index(catalogue: OtlCatalogue) {
   return found;
 }
 
-/** Catalogue books for a subject, best first: those with every word, then, to make up the number, those with most of them. */
-export function searchCatalogue(catalogue: OtlCatalogue, query: string, limit: number): { book: OtlBook; match: "all_words" | "most_words" }[] {
+function wordsOf(query: string): string[] {
   const words = searchWords(query);
   if (!words.length) throw new ToolError("Say what subject to look for.");
+  return words;
+}
+
+/** Open Textbook Library books for a subject, best first. */
+export function searchCatalogue(catalogue: OtlCatalogue, query: string, limit: number): { book: OtlBook; match: Match }[] {
   const { db, byId } = index(catalogue);
-  const run = (joiner: string, n: number) => (db.prepare("SELECT rowid FROM books WHERE books MATCH ? ORDER BY bm25(books, 10, 5, 3, 1) LIMIT ?")
-    .pluck().all(words.map(w => `"${w}"`).join(joiner), n) as number[]);
-  const all = run(" AND ", limit);
-  let most: number[] = [];
-  if (all.length < limit && words.length > 2) {
-    const count = new Map<number, number>();
-    const having = db.prepare("SELECT rowid FROM books WHERE books MATCH ?").pluck();
-    for (const w of words) for (const id of having.all(`"${w}"`) as number[]) count.set(id, (count.get(id) ?? 0) + 1);
-    most = run(" OR ", byId.size).filter(id => !all.includes(id) && count.get(id)! > words.length / 2).slice(0, limit - all.length);
-  }
-  return [...all.map(id => ({ book: byId.get(id)!, match: "all_words" as const })), ...most.map(id => ({ book: byId.get(id)!, match: "most_words" as const }))];
+  return searchIndex(db, "books", wordsOf(query), limit).map(({ id, match }) => ({ book: byId.get(id)!, match }));
+}
+
+/**
+ * OAPEN books for a subject, best first; with `language` ("English", "en", "eng"), only those in it. OAPEN
+ * lists some books twice; only the first of the same title, year and first author is kept.
+ */
+export function searchOapen(catalogue: OapenCatalogue, query: string, limit: number, language?: string): { book: OapenBook; match: Match }[] {
+  const filter = language ? { join: "books ON books.id = books_fts.rowid", where: "instr(books.languages, ?) > 0", params: [languageKey(language)] } : undefined;
+  const seen = new Set<string>();
+  return searchIndex(catalogue.db, "books_fts", wordsOf(query), limit + 10, filter)
+    .flatMap(({ id, match }) => {
+      const book = oapenBook(catalogue, id);
+      const same = book && `${titleKey(book.title)}|${book.year}|${book.authors[0]?.split(/\s+/).at(-1)?.toLowerCase() ?? ""}`;
+      if (!book || seen.has(same!)) return [];
+      seen.add(same!);
+      return [{ book, match }];
+    })
+    .slice(0, limit);
+}
+
+/** The first of each list, then the second of each, and so on. */
+function interleave<T>(lists: T[][]): T[] {
+  const out: T[] = [];
+  for (let i = 0; lists.some(l => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]);
+  return out;
 }
 
 // ---------------------------------------------------------------- Finding a book's PDF
@@ -89,13 +152,6 @@ export function searchCatalogue(catalogue: OtlCatalogue, query: string, limit: n
 function site(host: string): string {
   const parts = host.toLowerCase().split(".");
   return parts.slice(parts.length > 2 && /^(?:ac|co|com|edu|gov|net|org)$/.test(parts.at(-2)!) ? -3 : -2).join(".");
-}
-
-const entities = (s: string) => s.replace(/&#0*38;|&#x0*26;|&amp;/gi, "&").replace(/&quot;/g, '"').replace(/&#0*39;/g, "'");
-
-function attribute(tag: string, name: string): string | null {
-  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(tag);
-  return m ? entities(m[1] ?? m[2]) : null;
 }
 
 /**
@@ -157,8 +213,29 @@ export type FoundPdf =
   /** A person has to download it, from one of `links`; with `retry`, trying again later may work. */
   | { kind: "manual"; detail: string; links: string[]; retry?: boolean };
 
-/** Downloads a book's PDF, from the links OTL has for it. */
-export async function findBookPdf(book: OtlBook, signal: AbortSignal): Promise<FoundPdf> {
+/** Downloads a book's PDF, from where its catalogue says it is. */
+export function findBookPdf(book: OpenBook, signal: AbortSignal): Promise<FoundPdf> {
+  return book.source === "oapen" ? oapenPdf(book, signal) : otlPdf(book, signal);
+}
+
+/** Why a download came to nothing, for the person who has to do it. */
+function why(file: Exclude<PublicFile, { kind: "pdf" }>): string {
+  const host = file.url.hostname;
+  return file.kind === "refused" ? `${host} refuses automated downloads (HTTP ${file.status}).`
+    : file.kind === "missing" ? `${host} no longer has it (HTTP ${file.status}).`
+    : file.kind === "too_large" ? `Its PDF is larger than the ${MAX_UPLOAD_BYTES / 1024 / 1024} MB upload limit.`
+    : `No PDF was found on its page at ${host}.`;
+}
+
+/** Why a site couldn't be downloaded from: it couldn't be reached, or answered with a server error. */
+const unreachable = (host: string, error: unknown) => {
+  const e = error as NodeJS.ErrnoException;
+  const status = /answered HTTP (\d+)$/.exec(e.message)?.[1];
+  return status ? `${host} answered HTTP ${status}, a problem on its side, which may pass.` : `${host} couldn't be reached (${e.code ?? e.message}).`;
+};
+
+/** Downloads an OTL book's PDF, from the links OTL has for it. */
+async function otlPdf(book: OtlBook, signal: AbortSignal): Promise<FoundPdf> {
   const listed = [...new Set((book.links ?? []).filter(l => /^pdf$/i.test(l.type)).map(l => l.url))];
   if (!listed.length) return { kind: "manual", detail: "The Open Textbook Library lists no PDF of it.", links: [...new Set([...(book.links ?? []).map(l => l.url), book.url])].slice(0, 5) };
   let first: FoundPdf | null = null;
@@ -173,13 +250,6 @@ export async function findBookPdf(book: OtlBook, signal: AbortSignal): Promise<F
 async function tryLink(link: string, signal: AbortSignal): Promise<FoundPdf> {
   const start = publicUrl(link);
   if (!start) return { kind: "manual", detail: "Its PDF link isn't one this server can download from.", links: [link] };
-  const why = (file: Exclude<PublicFile, { kind: "pdf" }>): string => {
-    const host = file.url.hostname;
-    return file.kind === "refused" ? `${host} refuses automated downloads (HTTP ${file.status}).`
-      : file.kind === "missing" ? `${host} no longer has it (HTTP ${file.status}).`
-      : file.kind === "too_large" ? `Its PDF is larger than the ${MAX_UPLOAD_BYTES / 1024 / 1024} MB upload limit.`
-      : `No PDF was found on its page at ${host}.`;
-  };
   try {
     const opts = { maxBytes: MAX_UPLOAD_BYTES, signal };
     let file = await fetchPublic(await directUrl(start, signal), opts);
@@ -196,8 +266,40 @@ async function tryLink(link: string, signal: AbortSignal): Promise<FoundPdf> {
     return { kind: "manual", detail: why(file), links: [link] };
   } catch (error) {
     if (signal.aborted) throw error;
-    const e = error as NodeJS.ErrnoException;
-    return { kind: "manual", detail: `${start.hostname} couldn't be reached (${e.code ?? e.message}).`, links: [link], retry: true };
+    return { kind: "manual", detail: unreachable(start.hostname, error), links: [link], retry: true };
+  }
+}
+
+/**
+ * Downloads an OAPEN book's PDF: the one PDF OAPEN lists for it, else the one its catalogue links to. A book
+ * in several PDFs (parts or volumes), one that is only an EPUB, or one OAPEN holds no file of is left to a
+ * person, with links to what there is.
+ */
+async function oapenPdf(book: OapenBook, signal: AbortSignal): Promise<FoundPdf> {
+  let files: OapenFile[] | null = null;
+  try {
+    files = await oapenFiles(book.id, signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    // Without the list, the catalogue's own link will do, when it has one.
+  }
+  const pdfs = files ? files.filter(f => f.type === "application/pdf" || /\.pdf$/i.test(f.name)).map(f => f.url) : book.pdf ? [book.pdf] : [];
+  if (!files && !pdfs.length) return { kind: "manual", detail: "OAPEN couldn't be asked which files it holds of it.", links: [book.url], retry: true };
+  if (files && !pdfs.length) {
+    const epubs = files.filter(f => f.type === "application/epub+zip" || /\.epub$/i.test(f.name)).map(f => f.url);
+    return epubs.length
+      ? { kind: "manual", detail: "OAPEN has it only as an EPUB, which is added on the Upload page.", links: [...epubs.slice(0, 3), book.url] }
+      : { kind: "manual", detail: "OAPEN holds no file of it; its publisher may.", links: [...(book.doi ? [`https://doi.org/${book.doi}`] : []), book.url] };
+  }
+  if (pdfs.length > 1) return { kind: "manual", detail: `OAPEN has it as ${pdfs.length} PDFs, which may be parts or volumes.`, links: [...pdfs.slice(0, 5), book.url] };
+  const [pdf] = pdfs;
+  try {
+    const file = await fetchPublic(pdf, { maxBytes: MAX_UPLOAD_BYTES, signal });
+    if (file.kind === "pdf") return { kind: "pdf", data: file.data, url: file.url.href };
+    return { kind: "manual", detail: file.kind === "page" ? "OAPEN sent a web page and not the PDF: it may want a browser." : why(file), links: [pdf, book.url] };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return { kind: "manual", detail: unreachable(new URL(pdf).hostname, error), links: [pdf, book.url], retry: true };
   }
 }
 
@@ -233,7 +335,7 @@ const NEXT: Record<OpenBookState, string> = {
   queued: "Waiting to download. Ask again with request_open_book for where it stands.",
   downloading: "Downloading. Ask again with request_open_book for where it stands.",
   staged: "On corpus-mcp's Upload page (/admin/upload), for the owner to review and add. Its text can't be searched until then.",
-  manual: "The owner has to download it, from a link here, and hand it over on corpus-mcp's Open textbooks page (/admin/open-books).",
+  manual: "The owner has to download it, from a link here, and hand it over on corpus-mcp's Open books page (/admin/open-books).",
   failed: "The download failed. request_open_book with retry: true tries again.",
   dismissed: "The owner decided against this book. Don't request it again.",
   added: "In the library: search and read it as library_book.",
@@ -242,13 +344,22 @@ const NEXT: Record<OpenBookState, string> = {
 
 /** A library book; `keys` are its title for matching, whole and up to a colon. */
 type Held = { id: string; title: string; authors: string[]; isbns: string[]; sha256: string | null; keys: string[] };
+type Described = { title: string; authors: string[]; isbns: string[] };
 
 const titleKeys = (title: string) => [titleKey(title), titleKey(title.split(":")[0])];
+
+/** What a catalogue said when it was searched. */
+interface CatalogueInfo { source: OpenSource; name: string; books: number | null; fetched_at: string | null; note?: string }
+
+function oapenUnavailable(downloading: boolean, error: string | null): string {
+  return downloading ? "OAPEN's catalogue is being downloaded (about 110 MB), which takes a few minutes. Search again then."
+    : `OAPEN's catalogue isn't available${error ? ` (${error})` : ""}. It is tried again within the hour.`;
+}
 
 export class OpenBooks {
   private queue: Promise<void> = Promise.resolve();
   private readonly stopping = new AbortController();
-  private readonly active = new Map<number, Promise<void>>();
+  private readonly active = new Map<string, Promise<void>>();
 
   constructor(private readonly c: Corpus, private readonly config: Config, private readonly opts: { waitMs?: number; pauseMs?: number } = {}) {}
 
@@ -263,12 +374,34 @@ export class OpenBooks {
   /** Waits for every download to finish; for tests. */
   async settled(): Promise<void> { while (this.active.size) await Promise.allSettled([...this.active.values()]); }
 
-  private catalogue(): Promise<OtlCatalogue> {
-    return otlCatalogue(path.dirname(this.config.dataDbPath)).catch((error: Error) => { throw new ToolError(`The Open Textbook Library's catalogue isn't available: ${error.message}`); });
+  private get dataDir(): string { return path.dirname(this.config.dataDbPath); }
+
+  private otl(): Promise<OtlCatalogue> {
+    return otlCatalogue(this.dataDir).catch((error: Error) => { throw new ToolError(`The Open Textbook Library's catalogue isn't available: ${error.message}`); });
   }
 
-  private row(otlId: number): RequestRow | undefined {
-    return this.c.data.prepare("SELECT * FROM open_book_requests WHERE otl_id = ?").get(otlId) as RequestRow | undefined;
+  /** The book a key names, or null; throws when its catalogue can't be read. */
+  private async book(key: string): Promise<OpenBook | null> {
+    const id = parseBookKey(key);
+    if (!id) throw new ToolError(`"${key}" isn't a book from find_open_books, such as "otl:123" or "oapen:45678".`);
+    if (id.source === "otl") {
+      const book = (await this.otl()).books.find(b => b.id === id.id);
+      return book ? { ...book, source: "otl" } : null;
+    }
+    const { catalogue, downloading, error } = oapenCatalogue(this.dataDir);
+    if (!catalogue) throw new ToolError(oapenUnavailable(downloading, error));
+    const book = oapenBook(catalogue, id.id);
+    return book ? { ...book, source: "oapen" } : null;
+  }
+
+  private async known(key: string): Promise<OpenBook> {
+    const book = await this.book(key);
+    if (!book) throw new ToolError(`No book ${key} in the catalogue. Use find_open_books to find one.`);
+    return book;
+  }
+
+  private row(key: string): RequestRow | undefined {
+    return this.c.data.prepare("SELECT * FROM open_book_requests WHERE book = ?").get(key) as RequestRow | undefined;
   }
 
   private library(): Held[] {
@@ -278,16 +411,15 @@ export class OpenBooks {
   }
 
   /** The library's copy of a catalogue book, by ISBN or by title and author. */
-  private held(book: OtlBook, library: Held[]): string | null {
+  private held(book: Described, library: Held[]): string | null {
     const keys = titleKeys(book.title);
     return library.find(b => (b.isbns.some(i => book.isbns.includes(isbn13(i))) || b.keys.some(k => keys.includes(k))) && matchOtl([book], b))?.id ?? null;
   }
 
   private view(row: RequestRow, library: Held[], staged: Set<string>): OpenBookRequest {
     const { staged_id, sha256, ...rest } = row;
-    const base = { ...rest, authors: JSON.parse(row.authors) as string[], links: JSON.parse(row.links) as string[] };
-    const book: OtlBook = { id: row.otl_id, title: row.title, authors: base.authors, isbns: [], year: null, url: row.page_url };
-    const library_book = (sha256 ? library.find(b => b.sha256 === sha256)?.id : undefined) ?? this.held(book, library);
+    const base = { ...rest, source: parseBookKey(row.book)?.source ?? "otl", authors: JSON.parse(row.authors) as string[], links: JSON.parse(row.links) as string[] };
+    const library_book = (sha256 ? library.find(b => b.sha256 === sha256)?.id : undefined) ?? this.held({ title: row.title, authors: base.authors, isbns: [] }, library);
     const state: OpenBookState = row.state === "staged" && staged_id && staged.has(staged_id) ? "staged"
       : library_book && row.state !== "queued" && row.state !== "downloading" ? "added"
       : row.state === "staged" ? "removed" : row.state;
@@ -302,22 +434,52 @@ export class OpenBooks {
     return rows.map(r => this.view(r, library, staged));
   }
 
-  async find(args: { query: string; limit?: number }) {
-    const catalogue = await this.catalogue();
-    const hits = searchCatalogue(catalogue, args.query, args.limit ?? 10);
+  /**
+   * Both catalogues' books for a subject, or one's: each catalogue's best in turn, those with every word
+   * before those with most. `language` narrows OAPEN's; OTL doesn't say, and its books are almost all English.
+   */
+  async find(args: { query: string; limit?: number; source?: OpenSource; language?: string }) {
+    const limit = args.limit ?? 10;
+    wordsOf(args.query);
+    const catalogues: CatalogueInfo[] = [];
+    const found: { book: OpenBook; match: Match }[][] = [];
+    for (const source of args.source ? [args.source] : (["otl", "oapen"] as const)) {
+      const name = SOURCE_NAMES[source];
+      if (source === "otl") {
+        try {
+          const catalogue = await this.otl();
+          found.push(searchCatalogue(catalogue, args.query, limit).map(h => ({ book: { ...h.book, source }, match: h.match })));
+          catalogues.push({ source, name, books: catalogue.books.length, fetched_at: catalogue.fetched_at });
+        } catch (error) {
+          if (!(error instanceof ToolError)) throw error;
+          catalogues.push({ source, name, books: null, fetched_at: null, note: error.message });
+        }
+      } else {
+        const { catalogue, downloading, error } = oapenCatalogue(this.dataDir);
+        if (catalogue) {
+          found.push(searchOapen(catalogue, args.query, limit, args.language).map(h => ({ book: { ...h.book, source }, match: h.match })));
+          catalogues.push({ source, name, books: catalogue.books, fetched_at: catalogue.fetched_at, ...(downloading ? { note: "A newer catalogue is being downloaded." } : {}) });
+        } else catalogues.push({ source, name, books: null, fetched_at: null, note: oapenUnavailable(downloading, error) });
+      }
+    }
+    if (!found.length) throw new ToolError(catalogues.map(c => c.note).join(" "));
+    const tier = (m: Match) => interleave(found.map(list => list.filter(h => h.match === m)));
+    const hits = [...tier("all_words"), ...tier("most_words")].slice(0, limit);
     const library = this.library();
-    const requests = new Map(this.list().map(r => [r.otl_id, r]));
+    const requests = new Map(this.list().map(r => [r.book, r]));
     return {
       query: args.query,
-      catalogue: { source: "Open Textbook Library (open.umn.edu)", books: catalogue.books.length, fetched_at: catalogue.fetched_at },
-      ...(hits.length ? {} : { note: "No book has these words. Try a broader subject; these are mostly college textbooks, so a specialized one may have none." }),
+      ...(args.language ? { language: args.language } : {}),
+      catalogues,
+      ...(hits.length ? {} : { note: "No book has these words. Try a broader subject or other words: the Open Textbook Library's are college textbooks, OAPEN's academic books." }),
       results: hits.map(({ book, match }) => {
         const text = book.description ?? "";
         return {
-          otl_id: book.id, title: book.title, edition: book.edition ?? null, authors: book.authors, year: book.year, publisher: book.publisher ?? null,
-          license: book.license ?? null, subjects: book.subjects ?? [], description: text.length > 500 ? `${text.slice(0, 500).trimEnd()}…` : text,
-          page_url: book.url, has_pdf: (book.links ?? []).some(l => /^pdf$/i.test(l.type)), match,
-          library_book: this.held(book, library), request: requests.get(book.id)?.state ?? null,
+          book: bookKey(book), source: book.source, title: book.title, edition: book.source === "otl" ? book.edition ?? null : null, authors: book.authors, year: book.year,
+          publisher: book.publisher ?? null, languages: book.source === "oapen" ? book.languages : [], license: book.license ?? null, subjects: book.subjects ?? [],
+          description: text.length > 500 ? `${text.slice(0, 500).trimEnd()}…` : text, page_url: book.url,
+          has_pdf: book.source === "oapen" ? book.has_pdf : (book.links ?? []).some(l => /^pdf$/i.test(l.type)), match,
+          library_book: this.held(book, library), request: requests.get(bookKey(book))?.state ?? null,
         };
       }),
     };
@@ -326,19 +488,21 @@ export class OpenBooks {
   /**
    * Starts a book's download, waiting a little for it, and answers with where it stands. Asking for a book
    * already asked for only reports on it, unless `retry` and it didn't come; one the owner dismissed stays
-   * dismissed unless `person`, the admin page.
+   * dismissed unless `person`, the admin page. `otl_id` is the old name of an OTL book's id.
    */
-  async request(args: { otl_id: number; retry?: boolean }, actor?: string | null, opts: { person?: boolean; waitMs?: number } = {}): Promise<OpenBookRequest & { next: string }> {
-    const book = (await this.catalogue()).books.find(b => b.id === args.otl_id);
-    if (!book) throw new ToolError(`No book ${args.otl_id} in the Open Textbook Library. Use find_open_books to find one.`);
+  async request(args: { book?: string; otl_id?: number; retry?: boolean }, actor?: string | null, opts: { person?: boolean; waitMs?: number } = {}): Promise<OpenBookRequest & { next: string }> {
+    const key = args.book ?? (args.otl_id === undefined ? undefined : `otl:${args.otl_id}`);
+    if (!key) throw new ToolError("Say which book: its id from find_open_books.");
+    const book = await this.known(key);
+    const id = bookKey(book);
     const answer = () => {
-      const now = this.list().find(r => r.otl_id === book.id)!;
+      const now = this.list().find(r => r.book === id)!;
       return { ...now, next: NEXT[now.state] };
     };
-    const existing = this.list().find(r => r.otl_id === book.id);
+    const existing = this.list().find(r => r.book === id);
     if (existing) {
       const again = existing.state === "manual" || existing.state === "failed" || existing.state === "removed" || (existing.state === "dismissed" && opts.person);
-      if (!args.retry || !again) { await this.wait(book.id, opts.waitMs); return answer(); }
+      if (!args.retry || !again) { await this.wait(id, opts.waitMs); return answer(); }
     } else {
       const held = this.held(book, this.library());
       if (held) throw new ToolError(`The library already has this book: ${held}.`);
@@ -347,36 +511,36 @@ export class OpenBooks {
     if (this.active.size >= MAX_QUEUED) throw new ToolError(`${MAX_QUEUED} downloads are already waiting. Request this one when some have finished.`);
     if (stagedUploadState(this.config).files >= MAX_STAGED_FILES) throw new ToolError("The Upload page is full. The owner has to add or remove staged files there first.");
     this.save(book, { state: "queued", requested_by: actor ?? null });
-    const run = this.queue.then(() => this.download(book, actor)).catch((error: Error) => console.error(`open textbook ${book.id}: ${error.message}`));
+    const run = this.queue.then(() => this.download(book, actor)).catch((error: Error) => console.error(`open book ${id}: ${error.message}`));
     this.queue = run;
-    this.active.set(book.id, run);
-    void run.finally(() => this.active.delete(book.id));
-    await this.wait(book.id, opts.waitMs);
+    this.active.set(id, run);
+    void run.finally(() => this.active.delete(id));
+    await this.wait(id, opts.waitMs);
     return answer();
   }
 
   /** Waits for a running download, but not for long: the caller is a tool call. */
-  private async wait(otlId: number, ms = this.opts.waitMs ?? 25_000): Promise<void> {
-    const run = this.active.get(otlId);
+  private async wait(key: string, ms = this.opts.waitMs ?? 25_000): Promise<void> {
+    const run = this.active.get(key);
     if (!run) return;
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([run, new Promise(done => { timer = setTimeout(done, ms); })]);
     clearTimeout(timer);
   }
 
-  private save(book: OtlBook, to: { state: StoredState; detail?: string | null; links?: string[]; staged_id?: string | null; sha256?: string | null; requested_by?: string | null }): void {
+  private save(book: OpenBook, to: { state: StoredState; detail?: string | null; links?: string[]; staged_id?: string | null; sha256?: string | null; requested_by?: string | null }): void {
     const at = new Date().toISOString();
-    this.c.data.prepare(`INSERT INTO open_book_requests (otl_id, title, authors, page_url, license, state, detail, links, staged_id, sha256, requested_by, requested_at, updated_at)
-      VALUES (@otl_id, @title, @authors, @page_url, @license, @state, @detail, @links, @staged_id, @sha256, @requested_by, @at, @at)
-      ON CONFLICT (otl_id) DO UPDATE SET title = excluded.title, authors = excluded.authors, page_url = excluded.page_url, license = excluded.license, state = excluded.state,
+    this.c.data.prepare(`INSERT INTO open_book_requests (book, title, authors, page_url, license, state, detail, links, staged_id, sha256, requested_by, requested_at, updated_at)
+      VALUES (@book, @title, @authors, @page_url, @license, @state, @detail, @links, @staged_id, @sha256, @requested_by, @at, @at)
+      ON CONFLICT (book) DO UPDATE SET title = excluded.title, authors = excluded.authors, page_url = excluded.page_url, license = excluded.license, state = excluded.state,
         detail = excluded.detail, links = excluded.links, staged_id = excluded.staged_id, sha256 = excluded.sha256, requested_by = COALESCE(excluded.requested_by, requested_by), updated_at = excluded.updated_at`)
-      .run({ otl_id: book.id, title: book.title, authors: JSON.stringify(book.authors), page_url: book.url, license: book.license ?? null, state: to.state, detail: to.detail ?? null,
+      .run({ book: bookKey(book), title: book.title, authors: JSON.stringify(book.authors), page_url: book.url, license: book.license ?? null, state: to.state, detail: to.detail ?? null,
         links: JSON.stringify(to.links ?? []), staged_id: to.staged_id ?? null, sha256: to.sha256 ?? null, requested_by: to.requested_by ?? null, at });
   }
 
-  private async download(book: OtlBook, actor?: string | null): Promise<void> {
-    const stopped = this.stopping.signal;
-    if (stopped.aborted || this.row(book.id)?.state !== "queued") return;
+  private async download(book: OpenBook, actor?: string | null): Promise<void> {
+    const stopped = this.stopping.signal, key = bookKey(book);
+    if (stopped.aborted || this.row(key)?.state !== "queued") return;
     this.save(book, { state: "downloading" });
     const timeout = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
     try {
@@ -384,7 +548,7 @@ export class OpenBooks {
       // An upload being applied holds every other write until it is done.
       while (this.c.writesPaused && !stopped.aborted) await new Promise(done => setTimeout(done, this.opts.pauseMs ?? 2000));
       // Dismissed meanwhile: leave it so.
-      if (stopped.aborted || this.row(book.id)?.state !== "downloading") return;
+      if (stopped.aborted || this.row(key)?.state !== "downloading") return;
       if (found.kind === "manual") this.save(book, { state: found.retry ? "failed" : "manual", detail: found.detail, links: found.links });
       else this.stage(book, found.data, actor);
     } catch (error) {
@@ -394,32 +558,35 @@ export class OpenBooks {
     }
   }
 
-  private links(book: OtlBook): string[] {
+  /** Where a person can download a book whose download failed. */
+  private links(book: OpenBook): string[] {
+    if (book.source === "oapen") return [...(book.pdf ? [book.pdf] : []), book.url];
     const pdfs = (book.links ?? []).filter(l => /^pdf$/i.test(l.type)).map(l => l.url);
     return pdfs.length ? [...new Set(pdfs)].slice(0, 3) : [book.url];
   }
 
-  private stage(book: OtlBook, data: Buffer, actor?: string | null): void {
+  private stage(book: OpenBook, data: Buffer, actor?: string | null): void {
     const name = `${book.title}${book.authors[0] ? ` - ${book.authors[0]}` : ""}`.replace(/[\x00-\x1f/\\:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
+    const about = { title: book.title, page_url: book.url, license: book.license ?? null, notes: pdfNotes(data, book.title) };
+    const source: StagedSource = book.source === "otl" ? { kind: "otl", otl_id: book.id, ...about } : { kind: "oapen", handle: `${OAPEN_HANDLE_PREFIX}/${book.id}`, ...about };
     const staged = stageUpload(this.c, this.config, `${name}.pdf`, data, actor ?? undefined, {
-      source: { kind: "otl", otl_id: book.id, title: book.title, page_url: book.url, license: book.license ?? null, notes: pdfNotes(data, book.title) },
-      draft: { title: book.title, authors: book.authors, year: book.year }, isbn: book.isbns[0],
+      source, draft: { title: book.title, authors: book.authors, year: book.year }, isbn: book.isbns[0],
     });
     this.save(book, { state: "staged", staged_id: staged.id, sha256: staged.sha256 });
   }
 
-  /** Stages the copy of a book a person downloaded themselves, under OTL's title and authors. */
-  async attach(otlId: number, data: Buffer, actor: string): Promise<OpenBookRequest> {
-    const book = (await this.catalogue()).books.find(b => b.id === otlId);
-    if (!book) throw new ToolError(`No book ${otlId} in the Open Textbook Library.`);
-    if (this.active.has(otlId)) throw new ToolError("This book is being downloaded. Wait for that to finish.");
+  /** Stages the copy of a book a person downloaded themselves, under its catalogue's title and authors. */
+  async attach(key: string, data: Buffer, actor: string): Promise<OpenBookRequest> {
+    const book = await this.known(key);
+    const id = bookKey(book);
+    if (this.active.has(id)) throw new ToolError("This book is being downloaded. Wait for that to finish.");
     if (!/^\s*%PDF-/.test(data.subarray(0, 1024).toString("latin1"))) throw new ToolError("That file isn't a PDF. Add other kinds of file on the Upload page.");
     this.stage(book, data, actor);
-    return this.list().find(r => r.otl_id === otlId)!;
+    return this.list().find(r => r.book === id)!;
   }
 
   /** Takes a request off the list; an agent can't ask for the book again. A file already staged stays on the Upload page. */
-  dismiss(otlId: number): { dismissed: boolean } {
-    return { dismissed: this.c.data.prepare("UPDATE open_book_requests SET state = 'dismissed', detail = NULL, updated_at = ? WHERE otl_id = ?").run(new Date().toISOString(), otlId).changes > 0 };
+  dismiss(key: string): { dismissed: boolean } {
+    return { dismissed: this.c.data.prepare("UPDATE open_book_requests SET state = 'dismissed', detail = NULL, updated_at = ? WHERE book = ?").run(new Date().toISOString(), key.trim()).changes > 0 };
   }
 }

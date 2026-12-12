@@ -3,7 +3,7 @@
 The admin pages are corpus-mcp's web interface, served by the corpus server
 at `/admin`. They show the current state of the corpus, and anything an MCP agent
 can change, a person can change here too. Every page shares one navigation bar:
-Dashboard, Books, Upload, Intake, Open textbooks, Duplicates, Quotes, Categories, Taxonomy,
+Dashboard, Books, Upload, Intake, Open books, Duplicates, Quotes, Categories, Taxonomy,
 Citekeys, Zotero, Proposals, Shelves, Jobs, Changes, and About.
 
 ## Where to find them
@@ -414,28 +414,49 @@ Calibre:
    250 MB preview limit. Anything past that stays unchecked for the next preview, and
    the bar shows the selected size.
 
-### Open textbooks (`/admin/open-books`)
+### Open books (`/admin/open-books`)
 
-**Open textbooks** searches the [Open Textbook Library](https://open.umn.edu/opentextbooks) (OTL), about
-1,900 free, openly licensed textbooks, for a subject this library is thin on. An agent does the same with
-`find_open_books` and `request_open_book`, and its requests show here. Most are introductory college
-textbooks, so a specialized subject may have none.
+**Open books** searches two catalogues of free books for a subject this library is thin on:
 
-**Download** fetches a book's PDF and puts it on the Upload page under OTL's title, authors, and year. Nothing
-is added to Calibre until you preview and apply it there, with the usual duplicate check. The card warns when the
-file looks wrong: under 40 pages (perhaps one chapter), or its first pages don't print the title.
+- the [Open Textbook Library](https://open.umn.edu/opentextbooks) (OTL): about 1,900 openly licensed college
+  textbooks, most of them introductory;
+- [OAPEN](https://library.oapen.org): about 36,000 open-access academic books, most from university presses,
+  in English (about 27,000), German, Italian and other languages. These are monographs and edited volumes, so
+  OAPEN covers research subjects OTL doesn't: 25 of its books mention dehumanization, and none of OTL's do.
 
-OTL doesn't hold the books; it links to publishers' sites, and only about 40% of those give a PDF to a program
-(24 of 60 books picked at random, December 2026). The rest stay under **Requested**:
+Search both catalogues or one, and choose a language for OAPEN's (OTL doesn't give one; its books are almost
+all English). Each catalogue's best results take turns, those with all your words first. OAPEN lists some books
+twice; only the first copy is shown. An agent does the same with `find_open_books` and `request_open_book`, and its
+requests show here.
 
-- **Needs a manual download:** the publisher refuses automated downloads (most Pressbooks sites do), the page links to
-  several PDFs, or none was found. Open the link, save the PDF, and press **Choose the PDF…** to put it on the
-  Upload page under OTL's details.
-- **Failed:** the site couldn't be reached, or the server restarted. Press **Try again**.
+**Download** fetches a book's PDF and puts it on the Upload page under its catalogue's title, authors, and year.
+Nothing is added to Calibre until you preview and apply it there, with the usual duplicate check. The card warns
+when the file looks wrong: under 40 pages (perhaps one chapter), or its first pages don't print the title.
+
+Where the PDF comes from:
+
+- **OTL** doesn't hold the books. It links to publishers' sites, and only about 40% of those give a PDF to a
+  program (24 of 60 books picked at random, December 2026).
+- **OAPEN** holds most of its books' files itself. Its web pages ask a browser to prove it isn't a bot, so
+  corpus-mcp never opens them. It asks OAI-PMH, OAPEN's interface for harvesters, which files a book has, and
+  downloads the PDF from OAPEN's file store. About 930 of its books (most from Routledge) have no file there.
+
+Downloads that don't succeed stay under **Requested**:
+
+- **Needs a manual download:** the publisher refuses automated downloads (most Pressbooks sites do), the book is
+  in several PDFs (parts or volumes), OAPEN has only an EPUB or no file at all, or no PDF was found. Open a link,
+  save the PDF, and press **Choose the PDF…** to put it on the Upload page under the catalogue's details. Add an
+  EPUB on the Upload page itself.
+- **Failed:** the site couldn't be reached or had a problem on its side, or the server restarted. Press **Try
+  again**. OAPEN's file store sometimes answers HTTP 503 for a while.
 
 **Dismiss** takes a book off the list, and an agent can't request it again. Downloads run one at a time, up to
-the 250 MB upload limit. They connect only to public addresses, never the LAN. Set `CORPUS_OPEN_BOOKS=off` to
-turn this off.
+the 250 MB upload limit. They connect only to public addresses, never the LAN.
+
+The catalogues are kept beside `data.db`. OTL's (`otl-catalogue.json`, 3 MB) is downloaded again weekly. OAPEN's
+110 MB export is downloaded every two weeks, in the background, into a search index (`oapen-catalogue.db`,
+about 90 MB). The first OAPEN search after a deploy starts that download and answers from OTL alone; OAPEN can
+be searched a few minutes later. Set `CORPUS_OPEN_BOOKS=off` to turn all of this off.
 
 ### Intake from the master directory (`/admin/intake`)
 
