@@ -31,6 +31,8 @@ Both are set where each tool is registered, in [`src/server.ts`](../src/server.t
 | `add_provisional_term` | Add a provisional term | ✓ | Proposes a term to terminology-mcp, copied from a reference-vocabulary term (`source`); usable for tagging at once, provisional until its owner confirms it there. |
 | `tagging_worklist` | Get books to tag | | Books still without a tag proposal, with the context needed to choose tags. |
 | `propose_tags` | Propose tags for a book | ✓ | Proposes 1–3 vocabulary tags for a book, for a person to review. |
+| `find_open_books` | Find open textbooks | | Searches the [Open Textbook Library](https://open.umn.edu/opentextbooks)'s catalogue for a subject the library is thin on, and says which books are already held. See [Open textbooks](admin-ui.md#open-textbooks-adminopen-books). |
+| `request_open_book` | Request an open textbook | ✓ | Downloads one of those books' PDFs to the Upload page, where a person reviews and adds it, or says why a person has to download it. |
 | `status` | Corpus status | | Reports index freshness, counts, books that failed, have no text layer, or have no outline, which books are ready for a citekey, and the ISBNs, years, authors, and titles books print that Calibre lacks. |
 
 Quotes are kept in quote-mcp, which has its own tools (`add_quote`,
@@ -43,7 +45,7 @@ prefixing each server's tools shows `corpus_status`, not `corpus_corpus_status`.
 The tools marked *Writes* declare `readOnlyHint: false`; every other tool is
 annotated read-only. Clients that group or gate tools by permission, as Claude web
 does, use this hint. The writing tools change only corpus-mcp's own data
-(`data.db`). corpus-mcp never writes to Calibre itself; approved tags reach
+(`data.db`, and for `request_open_book` the files staged on the Upload page). corpus-mcp never writes to Calibre itself; approved tags reach
 Calibre only through a job a person previews and applies (see
 [Operations](operations.md#calibre-jobs)).
 
@@ -54,6 +56,9 @@ Calibre only through a job a person previews and applies (see
   with `pin_citekey`.
 - **Keep a passage:** quote-mcp's `add_quote`, with the book id or citekey as
   `work` (it checks the words against the book here), then its `cite_quote`.
+- **Fill a gap:** when `search_corpus` finds little on a subject, `find_open_books`
+  → `request_open_book` for the ones the owner wants. Their text can't be searched
+  until a person adds them on the Upload page.
 - **Tag books:** `get_tag_vocabulary` → `tagging_worklist` → `propose_tags`; a
   person reviews the proposals (see [Categories](categories.md)).
 

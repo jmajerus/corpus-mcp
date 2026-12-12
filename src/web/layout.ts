@@ -6,13 +6,14 @@
 
 import { FAVICON_LINK } from "./favicon.js";
 
-export type NavKey = "upload" | "intake" | "duplicates" | "health" | "dashboard" | "books" | "quotes" | "categories" | "taxonomy" | "citekeys" | "proposals" | "shelves" | "jobs" | "changes" | "zotero" | "about";
+export type NavKey = "upload" | "intake" | "open-books" | "duplicates" | "health" | "dashboard" | "books" | "quotes" | "categories" | "taxonomy" | "citekeys" | "proposals" | "shelves" | "jobs" | "changes" | "zotero" | "about";
 
 const NAV: [NavKey, string, string][] = [
   ["dashboard", "Dashboard", "/admin"],
   ["books", "Books", "/admin/books"],
   ["upload", "Upload", "/admin/upload"],
   ["intake", "Intake", "/admin/intake"],
+  ["open-books", "Open textbooks", "/admin/open-books"],
   ["duplicates", "Duplicates", "/admin/duplicates"],
   ["health", "Library health", "/admin/health"],
   ["quotes", "Quotes", "/admin/quotes"],

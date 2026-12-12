@@ -147,6 +147,18 @@ export interface StagedUploadRecord {
   /** The intake folder the file was staged from, where a cover image saved beside it is looked for. */
   source_dir?: string;
   cover?: StagedCover;
+  source?: StagedSource;
+}
+
+/** Where a file came from, when it was downloaded for this library (src/open-books.ts). */
+export interface StagedSource {
+  kind: "otl";
+  otl_id: number;
+  title: string;
+  page_url: string;
+  license: string | null;
+  /** What looks wrong with the file, for the person reviewing it. */
+  notes: string[];
 }
 
 export function uploadDir(config: Pick<Config, "dataDbPath">): string {
@@ -717,7 +729,14 @@ export function stagedCoverFile(config: Config, id: string): { file: string; typ
   return { file: path.join(uploadDir(config), rec.cover.file), type: rec.cover.file.endsWith(".png") ? "image/png" : "image/jpeg" };
 }
 
-export function stageUpload(c: Corpus, config: Config, filename: string, data: Buffer, actor?: string, opts: { sourceDir?: string } = {}) {
+export function stageUpload(c: Corpus, config: Config, filename: string, data: Buffer, actor?: string, opts: {
+  sourceDir?: string;
+  source?: StagedSource;
+  /** What its source says it is, better known than what the file says of itself. */
+  draft?: { title: string; authors: string[]; year: number | null };
+  /** Its source's ISBN, when the file has none. */
+  isbn?: string;
+} = {}) {
   const { cleanName, ext, format } = parseUploadExtension(filename);
   if (!data.length) throw new ToolError("The uploaded file is empty.");
   if (data.length > MAX_UPLOAD_BYTES) throw new ToolError("The uploaded file exceeds the 250 MB limit.");
@@ -745,6 +764,8 @@ export function stageUpload(c: Corpus, config: Config, filename: string, data: B
 
   const sniff = sniffUpload(data, ext);
   const extracted = extractUploadMetadata(data, ext, cleanName, sniff.problem);
+  if (opts.isbn && !extracted.identifiers.isbn) extracted.identifiers.isbn = opts.isbn;
+  const source = opts.source ?? existing?.source;
   const record: StagedUploadRecord = {
     id,
     filename: cleanName,
@@ -761,11 +782,12 @@ export function stageUpload(c: Corpus, config: Config, filename: string, data: B
     problem: sniff.problem,
     ...(opts.sourceDir ?? existing?.source_dir ? { source_dir: opts.sourceDir ?? existing?.source_dir } : {}),
     ...(existing?.cover && existing.ext === ext ? { cover: existing.cover } : {}),
+    ...(source ? { source } : {}),
     extracted,
     draft: existing?.draft ?? {
-      title: extracted.title,
-      authors: extracted.authors,
-      year: extracted.year,
+      title: opts.draft?.title || extracted.title,
+      authors: opts.draft?.authors.length ? cleanAuthorList(opts.draft.authors) : extracted.authors,
+      year: opts.draft?.year ?? extracted.year,
       tags: [],
     },
   };
@@ -1164,6 +1186,7 @@ export function evaluateStagedUpload(c: Corpus, config: Config, rec: StagedUploa
     staged_at: rec.staged_at,
     staged_by: rec.staged_by,
     problem: rec.problem,
+    source: rec.source ?? null,
     extracted: rec.extracted,
     draft: {
       title: rec.draft.title,

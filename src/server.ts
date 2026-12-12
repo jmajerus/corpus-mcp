@@ -13,9 +13,11 @@ import { type About, type Deployed, aboutSource } from "./about.js";
 import { duplicateGroups, dismissDuplicate, type DuplicateGroupSelection } from "./duplicates.js";
 import { DUPLICATES_HTML } from "./web/duplicates.js";
 import { listIntake, returnIntakeStaging, skipIntakeFiles, skipIntakeStaging, stageIntakeBatch, unskipIntakeFiles } from "./intake.js";
+import { OpenBooks } from "./open-books.js";
 import { cachedCoverFile } from "./library-covers.js";
 import { MAX_UPLOAD_BYTES, stagedCoverFile, clearStagedUploads, listStagedUploads, removeStagedUpload, stageUpload, updateStagedUpload, type UploadSelection } from "./upload.js";
 import { INTAKE_HTML } from "./web/intake.js";
+import { OPEN_BOOKS_HTML } from "./web/open-books.js";
 import { HEALTH_HTML } from "./web/health.js";
 import { healthView, latestHealthReport } from "./health.js";
 import { UPLOAD_HTML } from "./web/upload.js";
@@ -105,6 +107,10 @@ const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: t
 export interface ServerOptions {
   /** The HTTP server's Zotero sync, which pin_citekey runs to commit a filing. */
   zotero?: ZoteroSync | null;
+  /** Adds the tools that find and request open textbooks. */
+  openBooks?: OpenBooks | null;
+  /** false: open textbooks can be searched, not requested. */
+  openBookRequests?: boolean;
 }
 
 /** Adds the Zotero mirror's view of the book to a citation: its item, or a warning before filing a copy. */
@@ -315,6 +321,29 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
     annotations: { title: "Pin a PDF's page numbering", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (args, extra) => run(() => json(pinPageLabels(c, args, accessEmail(extra)))));
 
+  const { openBooks } = options;
+  if (openBooks) {
+    server.registerTool("find_open_books", {
+      title: "Find open textbooks",
+      description: "Search the Open Textbook Library's catalogue of about 1,900 free, openly licensed textbooks for books on a subject, when the library here is thin on it: after search_corpus and list_books have shown that, not instead of them. It matches words in the title, subjects, authors, and description, so try two or three phrasings; match says whether a book has all the words or only most. These are mostly introductory college textbooks, and their text can't be searched until one is added. library_book is the copy already held, request where a download already asked for stands, and has_pdf whether a PDF is listed. Show the owner the few that fit, and request_open_book the ones they want. The descriptions are the publishers' own.",
+      inputSchema: {
+        query: z.string().min(1).max(300).describe('The subject, in a few words, e.g. "epidemiology" or "cognitive psychology"'),
+        limit: z.number().int().min(1).max(30).optional().describe("Most books (default 10)"),
+      },
+      annotations: { title: "Find open textbooks", ...readOnly, openWorldHint: true },
+    }, (args) => runAsync(async () => json(await openBooks.find(args))));
+
+    if (options.openBookRequests !== false) server.registerTool("request_open_book", {
+      title: "Request an open textbook",
+      description: "Download a free textbook that find_open_books found, for the owner to review. Request only books the owner has said they want. The PDF goes to the Upload page, where the owner checks it and adds it to the library; until then it can't be searched. Many publishers refuse automated downloads: then state is manual, and the owner downloads it from links and hands it over on the Open textbooks page. Pass the links on. A download can take minutes; call again with the same otl_id for where it stands, and next says what happens next.",
+      inputSchema: {
+        otl_id: z.number().int().min(1).describe("The book's otl_id from find_open_books"),
+        retry: z.boolean().optional().describe("Try again a download that failed, or that the owner had to do by hand"),
+      },
+      annotations: { title: "Request an open textbook", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    }, (args, extra) => runAsync(async () => json(await openBooks.request(args, accessEmail(extra) ?? "agent"))));
+  }
+
   server.registerTool("status", {
     title: "Corpus status",
     description: "Index freshness, book counts by library and format, books that failed, have no text layer, or have no outline, citekey readiness (pinned keys, and books blocked from filing by missing Calibre metadata), and the ISBNs, publication years, authors, and titles books print that Calibre lacks.",
@@ -345,7 +374,10 @@ export async function serveStdio(config: Config): Promise<void> {
   const corpus = openCorpus(config);
   // No timer here (the HTTP server keeps the mirror current); pin_citekey still syncs to commit a filing.
   const zotero = config.zotero ? new ZoteroSync(corpus, config.zotero) : null;
-  await createServer(corpus, { zotero }).connect(new StdioServerTransport());
+  const openBooks = config.openBooks ? new OpenBooks(corpus, config) : null;
+  // Search only: a download would end with this process, and leave its request looking as if it were still
+  // running. Recovering such requests here isn't safe, since the HTTP server may be running them.
+  await createServer(corpus, { zotero, openBooks, openBookRequests: false }).connect(new StdioServerTransport());
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -394,7 +426,7 @@ export interface WebOptions {
   healthTimer?: boolean;
 }
 
-interface Web { c: Corpus; config: Config; runner: JobRunner; options: WebOptions; about?: () => Promise<About> }
+interface Web { c: Corpus; config: Config; runner: JobRunner; options: WebOptions; openBooks?: OpenBooks | null; about?: () => Promise<About> }
 
 /**
  * The tag review page, the admin dashboard, and their JSON API. Reads are open on the LAN; every
@@ -432,13 +464,14 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     if (req.method !== "GET") forgetWaiting();
     const path = url.pathname;
     const pages: Record<string, string> = {
-      "/admin/upload": UPLOAD_HTML, "/admin/intake": INTAKE_HTML, "/admin/health": HEALTH_HTML, "/admin/duplicates": DUPLICATES_HTML, "/admin": DASHBOARD_HTML, "/admin/books": BOOKS_HTML, "/admin/categories": CATEGORIES_HTML, "/admin/citekeys": CITEKEYS_HTML,
+      "/admin/upload": UPLOAD_HTML, "/admin/intake": INTAKE_HTML, "/admin/open-books": OPEN_BOOKS_HTML, "/admin/health": HEALTH_HTML, "/admin/duplicates": DUPLICATES_HTML, "/admin": DASHBOARD_HTML, "/admin/books": BOOKS_HTML, "/admin/categories": CATEGORIES_HTML, "/admin/citekeys": CITEKEYS_HTML,
       "/admin/proposals": PROPOSALS_HTML, "/admin/shelves": SHELVES_HTML, "/admin/jobs": JOBS_HTML, "/admin/changes": CHANGES_HTML,
       "/admin/zotero": ZOTERO_HTML, "/admin/taxonomy": TAXONOMY_HTML, "/admin/about": ABOUT_HTML,
     };
     const bookPath = path.match(/^\/api\/books\/([^/]+)(\/categories|\/citekey|\/pages|\/quotes|\/metadata|\/metadata-preview|\/cover)?$/);
     const adjustPath = path.match(/^\/api\/books\/([^/]+)\/quotes\/(\d+)$/);
     const uploadItemPath = path.match(/^\/api\/upload\/files\/([^/]+)(\/remove|\/cover)?$/);
+    const openBookFile = path.match(/^\/api\/open-books\/(\d+)\/file$/);
     const anchorPath = path.match(/^\/api\/anchors\/(\d+)$/);
     if (req.method === "GET" && path === "/review") res.writeHead(302, { location: "/admin/proposals" }).end();
     else if (req.method === "GET" && pages[path]) html(pages[path]);
@@ -569,6 +602,27 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
         throw new ToolError("Choose files to offer again.");
       }
       sendJson(res, 200, unskipIntakeFiles(c, config, body.paths));
+    }
+    else if (req.method === "GET" && path === "/api/open-books" && !web.openBooks) sendJson(res, 200, { enabled: false, requests: [] });
+    else if ((path === "/api/open-books" || path.startsWith("/api/open-books/")) && !web.openBooks) throw new ToolError("Open textbooks are off (CORPUS_OPEN_BOOKS=off).");
+    else if (req.method === "GET" && path === "/api/open-books") {
+      const query = url.searchParams.get("q")?.trim();
+      const limit = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("limit"))) || 20, 1), 50);
+      sendJson(res, 200, { enabled: true, requests: web.openBooks!.list(), ...(query ? { found: await web.openBooks!.find({ query: query.slice(0, 300), limit }) } : {}) });
+    }
+    else if (req.method === "POST" && (path === "/api/open-books/request" || path === "/api/open-books/dismiss")) {
+      const by = await writer(); if (by === null) return;
+      const body = (await readJson(req)) as { otl_id?: unknown };
+      if (!Number.isInteger(body?.otl_id)) throw new ToolError("Choose a book.");
+      const otl_id = body.otl_id as number;
+      sendJson(res, 200, path.endsWith("/dismiss") ? web.openBooks!.dismiss(otl_id) : await web.openBooks!.request({ otl_id, retry: true }, by, { person: true, waitMs: 0 }));
+    }
+    else if (req.method === "POST" && openBookFile) {
+      const auth = await accessIdentity(req, admin.access, web.options.accessKeys);
+      if ("error" in auth) { sendJson(res, auth.status, { error: auth.error }); return; }
+      // A type a cross-site form can't send, as for /api/upload/files.
+      if (!String(req.headers["content-type"] ?? "").startsWith("application/octet-stream")) { sendJson(res, 400, { error: "Send application/octet-stream." }); return; }
+      sendJson(res, 201, await web.openBooks!.attach(Number(openBookFile[1]), await readBytes(req), auth.identity.email ?? auth.identity.subject));
     }
     else if (req.method === "POST" && path === "/api/upload/files") {
       const auth = await accessIdentity(req, admin.access, web.options.accessKeys);
@@ -924,8 +978,10 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
   // The mirror syncs in the background on its own timer; the dashboard's job shares the same sync.
   const zotero = fullConfig.zotero ? new ZoteroSync(corpus, fullConfig.zotero) : null;
   const commands = options.jobCommands ?? systemCommands(fullConfig.admin!);
+  const openBooks = fullConfig.openBooks ? new OpenBooks(corpus, fullConfig) : null;
+  openBooks?.recover();
   const web: Web = {
-    c: corpus, config: fullConfig, options,
+    c: corpus, config: fullConfig, options, openBooks,
     runner: new JobRunner(corpus, fullConfig, {
       ...commands, ...(zotero && !commands.zotero ? { zotero: async (log: (text: string) => void) => { await zotero.run(log); } } : {}),
     }),
@@ -1011,7 +1067,7 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
       }));
       return;
     }
-    const server = createServer(corpus, { zotero });
+    const server = createServer(corpus, { zotero, openBooks });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
@@ -1029,6 +1085,7 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
     stopPublishing();
     stopHealth();
     stopStallWatch();
+    openBooks?.stop();
     zotero?.stop();
     corpus.terminology?.stop();
     publicServer?.close();

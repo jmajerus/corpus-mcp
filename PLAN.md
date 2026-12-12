@@ -1187,6 +1187,28 @@ papers, because papers aren't added until they can be searched and cited.
 - Should holdings' `find_work` hint at a paper held in both Calibre and
   Zotero, once stage 1 can tell?
 
+## Open textbooks (built 2026-12-11)
+
+**Why.** Research keeps reaching subjects the library is thin on. The Open Textbook Library (OTL) lists
+free textbooks for many of them.
+
+**What.** `find_open_books` and `request_open_book`, and `/admin/open-books` for a person
+([how it works](docs/admin-ui.md#open-textbooks-adminopen-books)). Decisions:
+
+- **A person adds each book.** A download only stages a file on the Upload page, so corpus-mcp still
+  writes to Calibre only through a job a person previews and applies.
+- **Refusals are respected.** Many publishers answer an automated request with HTTP 403. The download says what
+  it is, doesn't imitate a browser, and hands those books to a person with their links.
+- **LAN safety.** Download addresses come from a public catalogue and from web pages, and LAN services trust
+  LAN requests. So downloads connect only to public IPv4 addresses, checked at connection time and on every
+  redirect (`src/public-fetch.ts`).
+- **One catalogue file.** OTL's CSV replaced the 200-page JSON crawl the cover lookup used, which ignored
+  the two-minute crawl delay in OTL's robots.txt.
+
+**Next, if wanted.** OTL is mostly introductory: a search for "dehumanization" or "moral injury" finds nothing
+in it. Open-access scholarly books (OAPEN, DOAB) would serve research better. Their search APIs refused this
+network (HTTP 403, 2026-12-11), so that would start from OAPEN's published metadata files.
+
 ## Known issues
 
 - **CT 115 ownership.** CT 115 runs as a privileged container, but its root

@@ -7,10 +7,11 @@ import Database from "better-sqlite3";
 import * as mupdf from "mupdf";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Config } from "../src/config.js";
-import { type OtlBook, coverNet, findCover, imageLook, intakeImage, isPlainCover, matchOtl, otlCatalogue, otlCover, otlCoverUrl, otlFetch, otlUrl, titleKey } from "../src/covers.js";
+import { findCover, imageLook, intakeImage, isPlainCover, otlCover, otlCoverUrl } from "../src/covers.js";
 import { openDataStore } from "../src/data.js";
 import { scanLibraries } from "../src/indexer.js";
 import { openDatabase } from "../src/db.js";
+import { type OtlBook, matchOtl, otlCatalogue, otlFetch, otlNet, otlUrl, titleKey } from "../src/otl.js";
 import { type JobCommands, JobRunner } from "../src/jobs.js";
 import { attachUploadPayloads, listStagedUploads, stageUpload, stagedCoversSettled, updateStagedUpload, uploadBatchPlan } from "../src/upload.js";
 import { Vocabulary } from "../src/vocabulary.js";
@@ -25,6 +26,10 @@ function image(rgb: [number, number, number], w = 60, h = 90): Buffer {
 }
 const RED = image([200, 30, 40]);
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+
+/** OTL's catalogue file, with a row for each [id, title, author, page]. */
+const otlCsv = (books: [number, string, string, string][]) => ["Otl id,Title,Copyright year,Contributors,Publisher,Description,License,ISBN10,ISBN13,Library URL,Subject 1,Subject 2,Type 1,URL 1,Price 1",
+  ...books.map(([id, title, author, slug]) => `${id},${title},2020,${author} - Author,,,,,,https://open.umn.edu/opentextbooks/textbooks/${slug},,,,,`)].join("\n");
 
 const otl = (id: number, title: string, authors: string[], extra: Partial<OtlBook> = {}): OtlBook =>
   ({ id, title, authors, isbns: [], year: 2020, url: `https://open.umn.edu/opentextbooks/textbooks/b${id}`, ...extra });
@@ -72,20 +77,16 @@ describe("matching the Open Textbook Library", () => {
 
 describe("finding covers", () => {
   let dir: string;
-  const realFetch = coverNet.fetch, realPause = coverNet.pause;
-  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "covers-")); coverNet.pause = async () => {}; });
-  afterEach(() => { coverNet.fetch = realFetch; coverNet.pause = realPause; fs.rmSync(dir, { recursive: true, force: true }); });
+  const realFetch = otlNet.fetch;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "covers-")); });
+  afterEach(() => { otlNet.fetch = realFetch; fs.rmSync(dir, { recursive: true, force: true }); });
 
-  /** Serves a two-page catalogue, one book page and its cover; counts requests. */
+  /** Serves a catalogue, one book page and its cover; counts requests. */
   function fakeOtl(requests: string[] = []) {
-    coverNet.fetch = (async (input: string | URL) => {
+    otlNet.fetch = (async (input: string | URL) => {
       const url = String(input);
       requests.push(url);
-      if (url.endsWith("textbooks.json?page=1")) {
-        return Response.json({ data: [{ id: 11, title: "General Microbiology", url: "https://open.umn.edu/opentextbooks/textbooks/general-microbiology", copyright_year: 2020,
-          contributors: [{ contribution: "Author", first_name: "Linda", last_name: "Bruslind" }] }], links: { next: "https://open.umn.edu/opentextbooks/textbooks.json?page=2" } });
-      }
-      if (url.endsWith("textbooks.json?page=2")) return Response.json({ data: [], links: { next: null } });
+      if (url.endsWith("/download.csv")) return new Response(otlCsv([[11, "General Microbiology", "Linda Bruslind", "general-microbiology"]]));
       if (url.endsWith("/general-microbiology")) {
         return new Response('<html><head><meta content="https://open.umn.edu/social-card.jpg" property="og:image"></head><body>' +
           '<img alt="Library Home" src="/assets/library/otl_logo.webp" />' +
@@ -99,9 +100,9 @@ describe("finding covers", () => {
 
   it("downloads the catalogue once a week and finds a plain book's cover", async () => {
     const requests = fakeOtl();
-    expect((await otlCatalogue(dir)).map(b => b.title)).toEqual(["General Microbiology"]);
-    expect(await otlCatalogue(dir)).toHaveLength(1);
-    expect(requests.filter(r => r.includes("textbooks.json"))).toHaveLength(2);
+    expect((await otlCatalogue(dir)).books.map(b => b.title)).toEqual(["General Microbiology"]);
+    expect((await otlCatalogue(dir)).books).toHaveLength(1);
+    expect(requests).toEqual(["https://open.umn.edu/opentextbooks/download.csv"]);
 
     const book = path.join(dir, "book.pdf");
     fs.writeFileSync(book, makePdf({ pages: [["General Microbiology"], ["Chapter 1"]] }));
@@ -125,7 +126,7 @@ describe("finding covers", () => {
     await expect(otlFetch("https://169.254.169.254/latest", { max: 10, timeoutMs: 1000 })).rejects.toThrow(/Not an Open Textbook Library address/);
 
     let pulled = 0;
-    coverNet.fetch = (async (input: string | URL) => {
+    otlNet.fetch = (async (input: string | URL) => {
       const url = String(input);
       if (url.endsWith("/hop")) return new Response(null, { status: 302, headers: { location: "http://10.0.0.1/internal" } });
       if (url.endsWith("/big")) {
@@ -162,7 +163,7 @@ describe("finding covers", () => {
 
 describe("covers for staged uploads", () => {
   let root: string, config: Config, c: any;
-  const realFetch = coverNet.fetch, realPause = coverNet.pause;
+  const realFetch = otlNet.fetch;
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "staged-covers-"));
@@ -180,13 +181,10 @@ describe("covers for staged uploads", () => {
     scanLibraries(config, db);
     db.close();
     c = { db: openDatabase(config.dbPath, { readonly: true }), data: openDataStore(config.dataDbPath), booksRoot: root, citekeyPreset: "author-year-word", vocabulary: Vocabulary.load(config.vocabularyPath) };
-    coverNet.pause = async () => {};
-    coverNet.fetch = (async (input: string | URL) => {
+   
+    otlNet.fetch = (async (input: string | URL) => {
       const url = String(input);
-      if (url.includes("textbooks.json")) {
-        return Response.json({ data: [{ id: 11, title: "General Microbiology", url: "https://open.umn.edu/opentextbooks/textbooks/gm",
-          contributors: [{ contribution: "Author", first_name: "Linda", last_name: "Bruslind" }] }], links: { next: null } });
-      }
+      if (url.endsWith("/download.csv")) return new Response(otlCsv([[11, "General Microbiology", "Linda Bruslind", "gm"]]));
       if (url.endsWith("/gm")) return new Response('<img class="cover" src="https://open.umn.edu/rails/active_storage/representations/proxy/B/V/c.jpg">');
       if (url === "https://open.umn.edu/rails/active_storage/blobs/redirect/B/c.jpg") return new Response(RED);
       return new Response("", { status: 404 });
@@ -194,7 +192,7 @@ describe("covers for staged uploads", () => {
   });
 
   afterEach(() => {
-    coverNet.fetch = realFetch; coverNet.pause = realPause;
+    otlNet.fetch = realFetch;
     c.db.close(); c.data.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -259,8 +257,8 @@ describe("covers for staged uploads", () => {
     const folder = c.db.prepare("SELECT folder FROM books WHERE id = 'main:2'").pluck().get() as string;
     const coverFile = path.join(root, folder, "cover.jpg");
     fs.writeFileSync(coverFile, image([252, 252, 252]));
-    const fetchBefore = coverNet.fetch;
-    coverNet.fetch = (async (input: string | URL, init?: RequestInit) => {
+    const fetchBefore = otlNet.fetch;
+    otlNet.fetch = (async (input: string | URL, init?: RequestInit) => {
       if (String(input).endsWith("/gm")) fs.writeFileSync(coverFile, image([10, 120, 200])); // someone sets a cover in Calibre meanwhile
       return fetchBefore(input, init);
     }) as typeof fetch;
@@ -274,7 +272,7 @@ describe("covers for staged uploads", () => {
   });
 
   it("shows a failed lookup as a plain cover, with the error", async () => {
-    coverNet.fetch = (async () => new Response("down", { status: 503 })) as typeof fetch;
+    otlNet.fetch = (async () => new Response("down", { status: 503 })) as typeof fetch;
     const staged = stageUpload(c, config, "General Microbiology.pdf", makePdf({ pages: [["General Microbiology"]] }), "me@example.com");
     await stagedCoversSettled();
     expect(listStagedUploads(c, config).items.find((x: { id: string }) => x.id === staged.id)!.cover)
