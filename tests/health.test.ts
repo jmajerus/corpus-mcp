@@ -2,13 +2,15 @@ import Database from "better-sqlite3";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { performance } from "node:perf_hooks";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadConfig, type Config } from "../src/config.js";
 import { openDatabase } from "../src/db.js";
 import { openDataStore } from "../src/data.js";
 import { healthView, latestHealthReport, parseHealthOutput } from "../src/health.js";
 import { scanLibraries } from "../src/indexer.js";
 import { JobRunner } from "../src/jobs.js";
+import { watchStalls } from "../src/stalls.js";
 import type { Corpus } from "../src/tools.js";
 import { Vocabulary } from "../src/vocabulary.js";
 import { HEALTH_HTML } from "../src/web/health.js";
@@ -124,12 +126,32 @@ it("keeps each report from the job, and the page's view adds book ids, reference
   expect(view.report!.cover_unflagged[0].book_id).toBe("main:3");
 });
 
-it("fails the job, keeping the last good report, when the host sends no report", async () => {
-  const r = new JobRunner(c, config, { refresh: async () => {}, calibre: async (_command, _stdin, log) => { log("calibre-health: unable to open database file\n"); } });
-  const id = r.start("health", "apply", {}, "me@example.com");
-  for (let i = 0; i < 200 && r.get(id).status === "running"; i++) await new Promise((done) => setTimeout(done, 5));
-  expect(r.get(id).status).toBe("failed");
-  expect(latestHealthReport(c.data)).toBeNull();
+it("reports a health job that is still in flight and preserves the last report if it fails", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const reportStall = vi.fn();
+  const stop = watchStalls(reportStall);
+  const command = Promise.withResolvers<void>();
+  const r = new JobRunner(c, config, { refresh: async () => {}, calibre: () => command.promise });
+  try {
+    const id = r.start("health", "apply", {}, "corpus-mcp");
+
+    try {
+      now += 66_000;
+      vi.advanceTimersByTime(1_000);
+      expect(reportStall).toHaveBeenCalledWith(expect.stringContaining(`background task health apply job ${id} in flight for 66.0s`));
+    } finally {
+      command.resolve();
+      await vi.waitFor(() => expect(r.list().running).toBeNull());
+    }
+    expect(r.get(id).status).toBe("failed");
+    expect(latestHealthReport(c.data)).toBeNull();
+  } finally {
+    stop();
+    clock.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 it("renders a syntactically valid page script", () => {

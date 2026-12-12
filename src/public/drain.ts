@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { timed } from "../stalls.js";
 import { coverFile, coversDir } from "./covers.js";
 import { type CoverStore, type D1Http, coverStore, d1Http, d1ConfigFrom } from "./d1-http.js";
 import { REPLICA_TABLES, type ReplicaRow, type Statement, remove, snapshotRows, upsert } from "./replica.js";
@@ -263,7 +264,6 @@ export function startDrain(snapshotFile: string, stateFile: string, env: NodeJS.
   status.phase = "idle";
   let running = false;
   const run = async () => {
-    if (running) return;
     running = true;
     try {
       const { queued, shipped } = await tick(snapshotFile, state, d1, covers);
@@ -278,8 +278,11 @@ export function startDrain(snapshotFile: string, stateFile: string, env: NodeJS.
       running = false;
     }
   };
-  const timer = setInterval(() => void run(), intervalMs);
+  const scheduledRun = () => {
+    if (!running) void timed("background task", "public replica drain", run);
+  };
+  const timer = setInterval(scheduledRun, intervalMs);
   timer.unref();
-  void run();
+  scheduledRun();
   return () => ({ ...status });
 }

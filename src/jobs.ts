@@ -11,6 +11,7 @@ import { duplicateBatchPlan, duplicateContents, assertDuplicateMovable, moveDupl
 import { markIntakeApplied, scanIntake } from "./intake.js";
 import { attachUploadPayloads, removeAppliedUploads, uploadBatchPlan, type UploadBatchPlan, type UploadItemPlan, type UploadSelection } from "./upload.js";
 import { assertBookQuotesMovable } from "./quoteMcp.js";
+import { timed } from "./stalls.js";
 import { moveTagProposal, tagPlan } from "./tagging.js";
 import { type BookRow, type Corpus, getBook, ToolError, tagCleanupPlan } from "./tools.js";
 
@@ -262,11 +263,11 @@ export class JobRunner {
         ? "Book upload is running. Try again after its refresh finishes."
         : "Duplicate resolution is running. Try again after its refresh finishes.";
     }
-    void this.execute(id, kind, mode, params).finally(() => {
+    void timed("background task", `${kind} ${mode} job ${id}`, () => this.execute(id, kind, mode, params).finally(() => {
       this.running = null;
       this.c.writesPaused = undefined;
       this.c.intakePaused = undefined;
-    });
+    }));
     return id;
   }
 

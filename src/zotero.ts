@@ -1,6 +1,7 @@
 import { recordChanges } from "./data.js";
 import { isbn13, validIsbn } from "./isbn.js";
 import { pinnedByUuid } from "./data.js";
+import { timed } from "./stalls.js";
 import { type BookRow, type Corpus, type PinArgs, ToolError, effectiveCitekey, getBook, pinCitekey, printedIsbns } from "./tools.js";
 
 /**
@@ -496,7 +497,7 @@ export class ZoteroSync {
 
   run(log: (text: string) => void = () => {}): Promise<SyncResult> {
     if (!this.current) {
-      this.current = syncZotero(this.c, this.config, log).finally(() => {
+      this.current = timed("background task", "Zotero mirror sync", () => syncZotero(this.c, this.config, log)).finally(() => {
         this.current = null;
       });
     } else log("A sync is already running; waiting for it.\n");

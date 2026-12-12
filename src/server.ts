@@ -125,7 +125,7 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
   // Every tool call is timed (src/stalls.ts), so a slow one shows in the journal with its arguments.
   const register = server.registerTool.bind(server) as (name: string, config: unknown, handler: (...a: unknown[]) => unknown) => unknown;
   (server as unknown as { registerTool: typeof register }).registerTool = (name, config, handler) =>
-    register(name, config, (...a: unknown[]) => timed(name, a[0], () => handler(...a)));
+    register(name, config, (...a: unknown[]) => timed("tool call", name, () => handler(...a), a[0]));
 
   server.registerTool("search_corpus", {
     title: "Search book text",
@@ -920,17 +920,25 @@ function serveFavicon(req: http.IncomingMessage, res: http.ServerResponse, url: 
   return true;
 }
 
+function observeRequest(handle: (req: http.IncomingMessage, res: http.ServerResponse, url: URL) => Promise<void>): http.RequestListener {
+  return (req, res) => {
+    const url = requestUrl(req, res);
+    if (!url || serveFavicon(req, res, url)) return;
+    return timed("HTTP request", `${req.method} ${url.pathname.slice(0, 120)}`, () => handle(req, res, url));
+  };
+}
+
 /**
  * The daily library health check: hourly, starts the job when the last report is over a day old and no other
  * job is running (a busy runner just means trying again next hour). The first look is ten minutes after start,
  * so a deploy's own refresh goes first.
  */
 function startHealthChecks(c: Corpus, runner: JobRunner): () => void {
-  const due = () => {
+  const due = () => timed("background task", "library health scheduling", () => {
     const last = latestHealthReport(c.data);
     if (last && Date.now() - Date.parse(last.at) < 24 * 3600 * 1000) return;
     try { runner.start("health", "apply", {}, "corpus-mcp"); } catch { /* another job is running */ }
-  };
+  });
   const first = setTimeout(due, 10 * 60_000);
   const timer = setInterval(due, 3600_000);
   first.unref(); timer.unref();
@@ -945,7 +953,7 @@ function startPublishing(c: Corpus, config: Config): () => void {
     if (running) return;
     running = true;
     try {
-      const s = await publishSnapshot(c, config, (line) => console.error(line));
+      const s = await timed("background task", "public snapshot", () => publishSnapshot(c, config, (line) => console.error(line)));
       if (s.changed) console.error(`public snapshot rebuilt: ${s.books} books, ${s.subjects} subjects, ${s.shelves} shelves, ${s.links} links`);
     } catch (error) {
       console.error("public snapshot failed", error);
@@ -1006,23 +1014,19 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
   // of what goes out next, and says so.
   const preview = () => !!replica && replica().phase !== "off";
   const publicServer = publicOn && fullConfig.public!.port !== undefined
-    ? http.createServer(async (req, res) => {
-      const url = requestUrl(req, res);
-      if (!url || serveFavicon(req, res, url)) return;
+    ? http.createServer(observeRequest(async (req, res, url) => {
       const cover = coverBook(url.pathname);
       if (cover !== null) await servePublicCover(readPublic, fullConfig.public!.file, cover, req, res);
       else if (isPublicPath(url.pathname)) await servePublic(readPublic, req, res, url, preview());
       else res.writeHead(404).end();
-    })
+    }))
     : null;
   const requestAccess = options.requestAccess ?? {
     ...requestAccessConfig(process.env, ["corpus-mcp", "corpus-mcp.localdomain", ...(fullConfig.admin!.access.lanHosts ?? [])]),
     // The config's (loadConfig reads ACCESS_TEAM_DOMAIN into it), so a server given its own config ignores the shell's.
     teamDomain: fullConfig.admin!.access.teamDomain || process.env.ACCESS_TEAM_DOMAIN,
   };
-  const httpServer = http.createServer(async (req, res) => {
-    const url = requestUrl(req, res);
-    if (!url || serveFavicon(req, res, url)) return;
+  const httpServer = http.createServer(observeRequest(async (req, res, url) => {
     let via: "lan" | "access" | undefined;
     try { via = (await authorizeRequest(req, url.pathname, requestAccess, options.accessKeys)).via; }
     catch (error) {
@@ -1080,7 +1084,7 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
       console.error("request failed", error);
       if (!res.headersSent) res.writeHead(500).end();
     }
-  });
+  }));
   httpServer.on("close", () => {
     stopPublishing();
     stopHealth();

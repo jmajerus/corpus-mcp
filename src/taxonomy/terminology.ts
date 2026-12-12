@@ -1,4 +1,5 @@
 import type { DataStore } from "../data.js";
+import { timed } from "../stalls.js";
 import { ToolError } from "../tools.js";
 import { VOCABULARY_FORMAT, type VocabularyFile, type VocabularySource, type VocabularyTerm } from "../vocabulary.js";
 
@@ -174,7 +175,9 @@ export class TerminologyFollower {
   }
 
   sync(): Promise<void> {
-    if (!this.current) this.current = this.tick().finally(() => { this.current = null; });
+    if (!this.current) {
+      this.current = timed("background task", "terminology sync", () => this.tick()).finally(() => { this.current = null; });
+    }
     return this.current;
   }
 

@@ -254,6 +254,14 @@ every deploy keeps it readable only by root and the `corpus` group.
 The server also answers `GET /health`. It reports what's deployed, under
 `deployed`, and the public catalogue's upload queue, under `replica`.
 
+If a probe times out, compare its timestamp with `sudo journalctl -u corpus-mcp`
+on the server. An `event loop held` entry reports the delay, main-thread CPU time
+since the previous timer tick, and any recorded MCP calls, HTTP routes, or
+background tasks that overlapped the delay. Low CPU time during a long delay
+points toward time spent waiting or off CPU. On Linux, the service's
+`io.pressure` cgroup file can help identify disk I/O waits. Overlapping work
+can include requests awaiting a network reply.
+
 ## Deployment
 
 [`deploy/`](../deploy/) holds systemd units, the rsync pull script, and the setup
