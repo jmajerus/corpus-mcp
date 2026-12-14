@@ -129,7 +129,7 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
 
   server.registerTool("search_corpus", {
     title: "Search book text",
-    description: "Full-text search over the text of every indexed book. Returns ranked passages with book id, file_page (the position in the file, for read_book and cite_passage), page_kind (\"pdf_page\", or \"location\" for EPUB/MOBI, whose file_page is a reading location and nothing to cite), page_label (the printed page number to cite, PDF only), section, and a snippet with matches in «». page repeats file_page under its old name, for one release. Words are ANDed; put a phrase in double quotes; end a word with * for a prefix match.",
+    description: "Full-text search over the text of every indexed book. Returns ranked passages with book id, file_page (the position in the file, for read_book and cite_passage), page_kind (\"pdf_page\", or \"location\" for EPUB/MOBI, whose file_page is a reading location and nothing to cite), page_label (the printed page number to cite, PDF only), section, the book's shelves, and a snippet with matches in «». Copies of one file in several libraries count once. has_more says whether more results follow; pass next_offset as offset for them. page repeats file_page under its old name, for one release. Words are ANDed; put a phrase in double quotes; end a word with * for a prefix match.",
     inputSchema: {
       query: z.string().min(1).describe('Words or "quoted phrases" to find'),
       book_id: bookId.optional().describe("Search within one book"),
@@ -138,6 +138,7 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
       tag: z.string().optional().describe('Limit to books with this Calibre tag or any tag below it, at any level; vocabulary titles work too ("psychology" or "Psychology" both find social-sciences.psychology.*; see list_tags)'),
       author: z.string().optional().describe("Limit to books whose author contains this text"),
       limit: z.number().int().min(1).max(50).optional().describe("Results to return (default 10)"),
+      offset: z.number().int().min(0).optional().describe("Results to skip, for the next page: the previous result's next_offset (default 0)"),
       advanced: z.boolean().optional().describe("Pass query to SQLite FTS5 unchanged (OR, NOT, NEAR(), column filters)"),
     },
     annotations: { title: "Search book text", ...readOnly },

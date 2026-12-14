@@ -221,6 +221,27 @@ describe("tools", () => {
     expect(searchCorpus(c, { query: "clusters", library: "library" }).results.every((r) => r.book_id === "library:7")).toBe(true);
   });
 
+  it("pages search results with has_more and next_offset, counting a file's copies once", () => {
+    const q = { query: "weak OR ties OR clusters OR amplifies OR echo OR polarization OR networks", advanced: true };
+    const all = searchCorpus(c, { ...q, limit: 50 });
+    expect(all.count).toBeGreaterThan(2);
+    expect(all).toMatchObject({ offset: 0, has_more: false, next_offset: null });
+    const keys = all.results.map((r) => `${r.title}:${r.file_page}:${r.snippet}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    const paged = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page = searchCorpus(c, { ...q, limit: 2, offset });
+      expect(page.has_more).toBe(page.next_offset !== null);
+      paged.push(...page.results);
+      offset = page.next_offset;
+    }
+    expect(paged.map((r) => [r.book_id, r.file_page, r.snippet])).toEqual(all.results.map((r) => [r.book_id, r.file_page, r.snippet]));
+    const exact = searchCorpus(c, { ...q, limit: all.count });
+    expect(exact).toMatchObject({ has_more: false, next_offset: null });
+    expect(searchCorpus(c, { ...q, limit: all.count - 1 })).toMatchObject({ has_more: true, next_offset: all.count - 1 });
+  });
+
   it("lists books with their duplicate copies", () => {
     const { books } = listBooks(c, { query: "Networks" });
     expect(books.map((b) => b.book_id)).toEqual(["library:7", "main:1"]);
@@ -684,6 +705,8 @@ describe("shelves", () => {
     const hits = searchCorpus(c, { query: "clusters", shelf: "Main" }).results;
     expect(hits.length).toBeGreaterThan(0);
     expect(hits.every((r) => r.book_id === "main:1")).toBe(true);
+    expect(hits[0].shelves).toEqual(["Main", "Misinformation"]);
+    expect(searchCorpus(c, { query: "amplifies" }).results.find((r) => r.book_id === "main:2")?.shelves).toEqual(["Misinformation"]);
     expect(() => searchCorpus(c, { query: "clusters", shelf: "Nope" })).toThrow(/No shelf "Nope". Shelves: Main, Misinformation/);
   });
 
