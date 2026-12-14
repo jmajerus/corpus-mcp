@@ -23,7 +23,7 @@ import { type ZoteroConfig, ZoteroSync, commitPin, filedZotero, linkZotero, sync
 import { Vocabulary, type VocabularyFile, VocabularySource, vocabularyProblems } from "../src/vocabulary.js";
 import { scanLibraries } from "../src/indexer.js";
 import {
-  type Corpus, ToolError, authorState, citePassage, corpusStatus, getBook, getBookOutline, titlePageScan, listBooks, listShelves, listTags, pinCitekey, readBook, renderPage, searchCorpus, unpinCitekey,
+  type Corpus, ToolError, authorState, citePassage, corpusStatus, getBook, getBookOutline, titlePageScan, listBooks, listShelves, listTags, pinCitekey, readBook, renderPage, searchCorpus, searchQuery, unpinCitekey,
   tagCleanupPlan, toFtsQuery, validIsbn,
 } from "../src/tools.js";
 import { makeEpub, makeLibrary, makePdf, tempDir } from "./fixtures.js";
@@ -219,6 +219,32 @@ describe("tools", () => {
     expect(results[0].snippet).toContain("«Weak»");
     expect(searchCorpus(c, { query: '"echo chamber"' }).results[0]).toMatchObject({ book_id: "main:2", section: "Alpha", page_label: null });
     expect(searchCorpus(c, { query: "clusters", library: "library" }).results.every((r) => r.book_id === "library:7")).toBe(true);
+  });
+
+  it("drops stop words from plain queries, keeping phrases, prefixes, and all-stop-word queries", () => {
+    expect(searchQuery("the strength of weak ties")).toEqual({ match: '"strength" "weak" "ties"', dropped: ["the", "of"] });
+    expect(searchQuery('"the order of things" and the*')).toEqual({ match: '"the order of things" "the"*', dropped: ["and"] });
+    expect(searchQuery("to be or not to be")).toEqual({ match: '"to" "be" "or" "not" "to" "be"', dropped: [] });
+    const hit = searchCorpus(c, { query: "the weak ties" });
+    expect(hit).toMatchObject({ query: '"weak" "ties"', dropped_words: ["the"] });
+    expect(hit.count).toBe(searchCorpus(c, { query: "weak ties" }).count);
+    expect(searchCorpus(c, { query: "weak ties" })).not.toHaveProperty("dropped_words");
+  });
+
+  it("matches other forms of a word", () => {
+    expect(searchCorpus(c, { query: "amplify" }).results[0]?.snippet).toContain("«amplifies»");
+    expect(searchCorpus(c, { query: "cluster" }).count).toBe(searchCorpus(c, { query: "clusters" }).count);
+  });
+
+  it("rebuilds an index made without stemming", () => {
+    db.exec(`DROP TABLE passages_fts; CREATE VIRTUAL TABLE passages_fts USING fts5(text, content='passages', content_rowid='id',
+      tokenize='unicode61 remove_diacritics 2'); INSERT INTO passages_fts(passages_fts) VALUES ('rebuild')`);
+    expect(searchCorpus(c, { query: "amplify" }).count).toBe(0);
+    db.close();
+    db = openDatabase(config.dbPath);
+    c = { ...c, db };
+    expect(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'passages_fts'").pluck().get()).toContain("porter");
+    expect(searchCorpus(c, { query: "amplify" }).count).toBeGreaterThan(0);
   });
 
   it("pages search results with has_more and next_offset, counting a file's copies once", () => {

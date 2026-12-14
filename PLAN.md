@@ -1223,6 +1223,31 @@ and its web pages sit behind a bot check (Anubis). Decisions:
 brings back OTL's refusals; add it only if OAPEN misses too much. Project Gutenberg suits public-domain primary
 sources, as EPUB.
 
+## Search by meaning (proposed 2026-12-14)
+
+`search_corpus` is keyword search: SQLite FTS5 with BM25 ranking, porter stemming (network finds
+networks) and English stop words dropped from plain queries (both since 2026-12-14). It finds
+the words asked for, not the idea: a search for loneliness misses a passage about isolation that
+never uses the word. Agents surveying a subject feel this most.
+
+Current practice is hybrid search: each passage also gets a vector embedding, a query runs
+both a keyword search and a nearest-neighbour search, and the two ranked lists are merged
+(reciprocal rank fusion). Keyword search stays, because quoting and citing need exact words.
+
+What it would take here:
+
+- **Embeddings** for every passage, by a small open model run on the LXC (CPU) at index time,
+  and again for changed books only. The first run over a few million passages is long (hours),
+  then incremental.
+- **Storage:** a few million vectors at 384 dimensions is several GB as float32; int8 or binary
+  quantization cuts that 4–32×. sqlite-vec keeps it in the same database.
+- **Query:** embed the query, take the top few hundred by vector and by BM25, merge, then apply
+  the same filters, de-duplication and paging as now.
+- **Measure first:** a small set of real subject queries with the passages a person would want,
+  to check that hybrid beats keyword search on this library before committing to the storage.
+
+Not started; decide after stemming has been in use for a while.
+
 ## Known issues
 
 - **CT 115 ownership.** CT 115 runs as a privileged container, but its root
