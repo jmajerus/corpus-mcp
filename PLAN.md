@@ -1248,6 +1248,26 @@ What it would take here:
 
 Not started; decide after stemming has been in use for a while.
 
+### Stemming errors (proposed 2026-12-14)
+
+Porter stemming goes wrong in two directions, and they need different fixes.
+
+- **Forms that don't meet** (*tie*/*ties*, *mouse*/*mice*, *run*/*ran*, *alumnus*/*alumni*):
+  a small override table, applied to the query, maps a word to its other forms and searches
+  them ORed (*tie* → `tie OR ties`). FTS5's tokenizers are C, so the override can't sit in the
+  stemmer itself; on the query side it needs no reindex and is easy to edit.
+- **Words merged that differ** (*university*/*universe*, *organization*/*organ*,
+  *policy*/*police*, *news*/*new*): these share a stem in the index, so the query can't pull
+  them apart, and quoting doesn't help because quoted words are stemmed too. The fix is a
+  second, unstemmed FTS5 index over the same passages, used for quoted words or an `exact`
+  option. It costs about the index's size again.
+
+Build either from evidence, not guesses. That needs a search log first: today only tool calls
+taking 5 s or more reach the journal (`src/stalls.ts`). One journal line per `search_corpus`
+call (query, filters, count, has_more) is enough. After a few weeks of stemming, look for
+searches that return little or nothing, or whose hits are dominated by the wrong sense of a
+word.
+
 ## Known issues
 
 - **CT 115 ownership.** CT 115 runs as a privileged container, but its root
