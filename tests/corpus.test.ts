@@ -23,7 +23,7 @@ import { type ZoteroConfig, ZoteroSync, commitPin, filedZotero, linkZotero, sync
 import { Vocabulary, type VocabularyFile, VocabularySource, vocabularyProblems } from "../src/vocabulary.js";
 import { scanLibraries } from "../src/indexer.js";
 import {
-  type Corpus, ToolError, authorState, citePassage, corpusStatus, getBook, getBookOutline, titlePageScan, listBooks, listShelves, listTags, pinCitekey, readBook, renderPage, searchCorpus, searchQuery, unpinCitekey,
+  type Corpus, ToolError, authorState, citePassage, corpusStatus, getBook, getBookOutline, titlePageScan, listBooks, listShelves, listTags, pinCitekey, readBook, renderPage, searchCorpus, searchLogLine, searchQuery, unpinCitekey,
   tagCleanupPlan, toFtsQuery, validIsbn,
 } from "../src/tools.js";
 import { makeEpub, makeLibrary, makePdf, tempDir } from "./fixtures.js";
@@ -229,6 +229,15 @@ describe("tools", () => {
     expect(hit).toMatchObject({ query: '"weak" "ties"', dropped_words: ["the"] });
     expect(hit.count).toBe(searchCorpus(c, { query: "weak ties" }).count);
     expect(searchCorpus(c, { query: "weak ties" })).not.toHaveProperty("dropped_words");
+  });
+
+  it("logs each search as one journal line", () => {
+    const args = { query: "the weak ties", library: "main", limit: 5 };
+    const line = searchLogLine(args, searchCorpus(c, args), 12.4);
+    expect(line.startsWith("search {")).toBe(true);
+    expect(JSON.parse(line.slice("search ".length))).toEqual({
+      query: "the weak ties", match: '"weak" "ties"', dropped: ["the"], library: "main", limit: 5, count: 1, has_more: false, ms: 12,
+    });
   });
 
   it("matches other forms of a word", () => {

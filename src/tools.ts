@@ -331,6 +331,18 @@ export function searchCorpus(c: Corpus, args: SearchArgs) {
   return { query: match, ...(dropped.length ? { dropped_words: dropped } : {}), offset, count: results.length, has_more: hasMore, next_offset: hasMore ? offset + limit : null, results };
 }
 
+/**
+ * One journal line per search, to find the searches that go wrong: little or nothing found, or the
+ * wrong sense of a stemmed word. The query is logged as given and as searched.
+ */
+export function searchLogLine(args: SearchArgs, result: ReturnType<typeof searchCorpus>, ms: number): string {
+  const { query, ...filters } = args;
+  return `search ${JSON.stringify({
+    query, match: result.query, ...(result.dropped_words ? { dropped: result.dropped_words } : {}), ...filters,
+    count: result.count, has_more: result.has_more, ms: Math.round(ms),
+  })}`;
+}
+
 export interface ListArgs { query?: string; library?: string; shelf?: string; tag?: string; include_unindexed?: boolean; limit?: number }
 
 export function listBooks(c: Corpus, args: ListArgs) {

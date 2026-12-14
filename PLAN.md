@@ -1262,11 +1262,10 @@ Porter stemming goes wrong in two directions, and they need different fixes.
   second, unstemmed FTS5 index over the same passages, used for quoted words or an `exact`
   option. It costs about the index's size again.
 
-Build either from evidence, not guesses. That needs a search log first: today only tool calls
-taking 5 s or more reach the journal (`src/stalls.ts`). One journal line per `search_corpus`
-call (query, filters, count, has_more) is enough. After a few weeks of stemming, look for
-searches that return little or nothing, or whose hits are dominated by the wrong sense of a
-word.
+Build either from evidence, not guesses. Every `search_corpus` call writes a `search {…}`
+line to the journal (query, the query as searched, dropped stop words, filters, count,
+has_more, ms; see docs/operations.md). After a few weeks of stemming, look for searches that
+return little or nothing, or whose hits are dominated by the wrong sense of a word.
 
 ## Known issues
 

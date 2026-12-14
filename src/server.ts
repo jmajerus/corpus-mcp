@@ -63,7 +63,7 @@ import { type PublicStore, snapshotReader } from "./public/store.js";
 import { ZoteroSync, commitPin, linkZotero, zoteroCiteInfo, zoteroReport } from "./zotero.js";
 import {
   type BookRow, type Corpus, ToolError, citePassage, corpusStatus, listBooks, listShelves, listTags, pinCitekey, readBook, renderPageAsync,
-  getBook, searchCorpus, tagCleanupPlan, unpinCitekey,
+  getBook, searchCorpus, searchLogLine, tagCleanupPlan, unpinCitekey,
 } from "./tools.js";
 
 const VERSION = "0.2.0";
@@ -142,7 +142,12 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
       advanced: z.boolean().optional().describe("Pass query to SQLite FTS5 unchanged (OR, NOT, NEAR(), column filters)"),
     },
     annotations: { title: "Search book text", ...readOnly },
-  }, (args) => run(() => json(searchCorpus(c, args))));
+  }, (args) => run(() => {
+    const started = performance.now();
+    const result = searchCorpus(c, args);
+    console.error(searchLogLine(args, result, performance.now() - started));
+    return json(result);
+  }));
 
   server.registerTool("list_books", {
     title: "List books",
