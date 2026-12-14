@@ -236,11 +236,12 @@ export function toFtsQuery(query: string): string {
 }
 
 export interface SearchArgs {
-  query: string; book_id?: string; library?: string; shelf?: string; tag?: string; author?: string; limit?: number; advanced?: boolean;
+  query: string; book_id?: string; library?: string; shelf?: string; tag?: string; author?: string; limit?: number; offset?: number; advanced?: boolean;
 }
 
 export function searchCorpus(c: Corpus, args: SearchArgs) {
   const limit = Math.min(Math.max(args.limit ?? 10, 1), 50);
+  const offset = Math.max(Math.trunc(args.offset ?? 0), 0);
   const match = args.advanced ? args.query : toFtsQuery(args.query);
   const bookId = args.book_id ? getBook(c, args.book_id).id : undefined;
   const where = ["passages_fts MATCH @match", "b.status = 'indexed'"];
@@ -249,52 +250,68 @@ export function searchCorpus(c: Corpus, args: SearchArgs) {
   if (args.shelf) where.push(shelfFilter(c, args.shelf));
   if (args.tag) where.push(tagFilter(c, args.tag));
   if (args.author) where.push("b.authors LIKE @author");
+  const params = {
+    match, book_id: bookId, library: args.library, shelf: args.shelf, tag: args.tag && tagFilterValue(c, args.tag),
+    author: args.author ? `%${args.author}%` : undefined,
+  };
 
-  let rows: (PageRow & BookRow & { ord: number; snippet: string })[];
+  // The same file can sit in more than one library; keep its best-ranked hit only. Collapsing the
+  // copies in SQL keeps offset exact, and one row past the page says whether there are more.
+  let page: { passage_id: number }[];
+  let rows: (PageRow & BookRow & { passage_id: number; ord: number; snippet: string })[];
   try {
-    rows = c.db.prepare(`
-      SELECT b.*, x.page_index, x.ord, p.label, p.section_path,
+    page = c.db.prepare(`
+      WITH hits AS (
+        SELECT x.id AS passage_id, coalesce(b.sha256, b.id) AS file, x.page_index, x.ord,
+               bm25(passages_fts) AS rank
+        FROM passages_fts
+        JOIN passages x ON x.id = passages_fts.rowid
+        JOIN books b ON b.id = x.book_id
+        WHERE ${where.join(" AND ")}
+      ), firsts AS (
+        SELECT passage_id, rank,
+               row_number() OVER (PARTITION BY file, page_index, ord ORDER BY rank, passage_id) AS copy
+        FROM hits
+      )
+      SELECT passage_id FROM firsts WHERE copy = 1 ORDER BY rank, passage_id
+      LIMIT @take OFFSET @offset`).all({ ...params, take: limit + 1, offset }) as typeof page;
+    const ids = page.slice(0, limit).map((r) => r.passage_id);
+    // Snippets only for the page's passages, not every match.
+    rows = ids.length ? c.db.prepare(`
+      SELECT b.*, x.id AS passage_id, x.page_index, x.ord, p.label, p.section_path,
              snippet(passages_fts, 0, '«', '»', '…', 40) AS snippet
       FROM passages_fts
       JOIN passages x ON x.id = passages_fts.rowid
       JOIN books b ON b.id = x.book_id
       JOIN pages p ON p.book_id = x.book_id AND p.page_index = x.page_index
-      WHERE ${where.join(" AND ")}
-      ORDER BY bm25(passages_fts)
-      LIMIT @fetch`).all({
-      match, book_id: bookId, library: args.library, shelf: args.shelf, tag: args.tag && tagFilterValue(c, args.tag),
-      author: args.author ? `%${args.author}%` : undefined, fetch: limit * 4,
-    }) as typeof rows;
+      WHERE passages_fts MATCH @match AND passages_fts.rowid IN (SELECT value FROM json_each(@ids))`)
+      .all({ match, ids: JSON.stringify(ids) }) as typeof rows : [];
+    const order = new Map(ids.map((id, i) => [id, i]));
+    rows.sort((a, b) => order.get(a.passage_id)! - order.get(b.passage_id)!);
   } catch (error) {
     throw new ToolError(`Search failed: ${(error as Error).message}. ${args.advanced ? "Check the FTS5 syntax, or omit advanced." : ""}`);
   }
 
-  // The same file can sit in more than one library; keep its best-ranked hit only.
   const pins = allPinned(c.data);
-  const seen = new Set<string>();
-  const results = [];
-  for (const row of rows) {
-    const key = `${row.sha256}:${row.page_index}:${row.ord}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    results.push({
-      book_id: row.id,
-      citekey: effectiveCitekey(row, row.uuid ? pins.get(row.uuid) : undefined).citekey,
-      title: row.title,
-      authors: JSON.parse(row.authors) as string[],
-      year: row.year,
-      file_page: row.page_index + 1,
-      // "location" pages are positions in a reflowable book, not citable page numbers.
-      page_kind: row.reflowable ? "location" : "pdf_page",
-      page_label: row.label,
-      /** Deprecated: file_page's old name, for one release. */
-      page: row.page_index + 1,
-      section: row.section_path,
-      snippet: row.snippet,
-    });
-    if (results.length === limit) break;
-  }
-  return { query: match, count: results.length, results };
+  const shelves = shelvesByBook(c, [...new Set(rows.map((r) => r.id))]);
+  const results = rows.map((row) => ({
+    book_id: row.id,
+    citekey: effectiveCitekey(row, row.uuid ? pins.get(row.uuid) : undefined).citekey,
+    title: row.title,
+    authors: JSON.parse(row.authors) as string[],
+    year: row.year,
+    shelves: shelves.get(row.id) ?? [],
+    file_page: row.page_index + 1,
+    // "location" pages are positions in a reflowable book, not citable page numbers.
+    page_kind: row.reflowable ? "location" : "pdf_page",
+    page_label: row.label,
+    /** Deprecated: file_page's old name, for one release. */
+    page: row.page_index + 1,
+    section: row.section_path,
+    snippet: row.snippet,
+  }));
+  const hasMore = page.length > limit;
+  return { query: match, offset, count: results.length, has_more: hasMore, next_offset: hasMore ? offset + limit : null, results };
 }
 
 export interface ListArgs { query?: string; library?: string; shelf?: string; tag?: string; include_unindexed?: boolean; limit?: number }

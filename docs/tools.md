@@ -16,7 +16,7 @@ Both are set where each tool is registered, in [`src/server.ts`](../src/server.t
 
 | Name | Title | Writes | What it does |
 |---|---|---|---|
-| `search_corpus` | Search book text | | Full-text search (SQLite FTS5, BM25 ranking) over every indexed book. Returns ranked snippets with book, page, printed page label, and section. Supports phrases, prefixes, and filters by book, library, or author. |
+| `search_corpus` | Search book text | | Full-text search (SQLite FTS5, BM25 ranking) over every indexed book. Returns ranked snippets with book, its shelves, page, printed page label, and section; a file held in several libraries counts once. Pages with `offset`: `has_more` says whether more follow, and `next_offset` is the offset for them. Supports phrases, prefixes, and filters by book, library, shelf, tag, or author. |
 | `list_books` | List books | | Looks up books by title, author, tag, publisher, ISBN, citekey, or shelf. |
 | `list_tags` | List tags | | Lists Calibre tags (Calibre-Web's *Categories*) as a tree; `.` nests them, and any tag filters `search_corpus` and `list_books` together with the tags below it. |
 | `list_shelves` | List shelves | | Lists Calibre-Web's public shelves (topic collections) with book counts; any shelf name can filter `search_corpus` and `list_books`. |
