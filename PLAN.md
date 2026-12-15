@@ -1223,6 +1223,50 @@ and its web pages sit behind a bot check (Anubis). Decisions:
 brings back OTL's refusals; add it only if OAPEN misses too much. Project Gutenberg suits public-domain primary
 sources, as EPUB.
 
+## Search by meaning (proposed 2026-12-14)
+
+`search_corpus` is keyword search: SQLite FTS5 with BM25 ranking, porter stemming (network finds
+networks) and English stop words dropped from plain queries (both since 2026-12-14). It finds
+the words asked for, not the idea: a search for loneliness misses a passage about isolation that
+never uses the word. Agents surveying a subject feel this most.
+
+Current practice is hybrid search: each passage also gets a vector embedding, a query runs
+both a keyword search and a nearest-neighbour search, and the two ranked lists are merged
+(reciprocal rank fusion). Keyword search stays, because quoting and citing need exact words.
+
+What it would take here:
+
+- **Embeddings** for every passage, by a small open model run on the LXC (CPU) at index time,
+  and again for changed books only. The first run over a few million passages is long (hours),
+  then incremental.
+- **Storage:** a few million vectors at 384 dimensions is several GB as float32; int8 or binary
+  quantization cuts that 4–32×. sqlite-vec keeps it in the same database.
+- **Query:** embed the query, take the top few hundred by vector and by BM25, merge, then apply
+  the same filters, de-duplication and paging as now.
+- **Measure first:** a small set of real subject queries with the passages a person would want,
+  to check that hybrid beats keyword search on this library before committing to the storage.
+
+Not started; decide after stemming has been in use for a while.
+
+### Stemming errors (proposed 2026-12-14)
+
+Porter stemming goes wrong in two directions, and they need different fixes.
+
+- **Forms that don't meet** (*tie*/*ties*, *mouse*/*mice*, *run*/*ran*, *alumnus*/*alumni*):
+  a small override table, applied to the query, maps a word to its other forms and searches
+  them ORed (*tie* → `tie OR ties`). FTS5's tokenizers are C, so the override can't sit in the
+  stemmer itself; on the query side it needs no reindex and is easy to edit.
+- **Words merged that differ** (*university*/*universe*, *organization*/*organ*,
+  *policy*/*police*, *news*/*new*): these share a stem in the index, so the query can't pull
+  them apart, and quoting doesn't help because quoted words are stemmed too. The fix is a
+  second, unstemmed FTS5 index over the same passages, used for quoted words or an `exact`
+  option. It costs about the index's size again.
+
+Build either from evidence, not guesses. Every `search_corpus` call writes a `search {…}`
+line to the journal (query, the query as searched, dropped stop words, filters, count,
+has_more, ms; see docs/operations.md). After a few weeks of stemming, look for searches that
+return little or nothing, or whose hits are dominated by the wrong sense of a word.
+
 ## Known issues
 
 - **CT 115 ownership.** CT 115 runs as a privileged container, but its root

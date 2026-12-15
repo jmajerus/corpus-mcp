@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS scan_runs (
 
 CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(
   text, content='passages', content_rowid='id',
-  tokenize='unicode61 remove_diacritics 2'
+  tokenize='porter unicode61 remove_diacritics 2'
 );
 CREATE TRIGGER IF NOT EXISTS passages_ai AFTER INSERT ON passages BEGIN
   INSERT INTO passages_fts(rowid, text) VALUES (new.id, new.text);
@@ -158,6 +158,16 @@ const ADDED_BOOK_COLUMNS: Record<string, string> = {
 };
 
 function migrate(db: DB): void {
+  // The passage index matches word forms (porter stemming); an index built without it is
+  // rebuilt from the stored passages in one transaction, so readers see the old index until it is done.
+  const fts = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'passages_fts'").pluck().get() as string | undefined;
+  if (fts && !fts.includes("porter")) {
+    db.transaction(() => {
+      db.exec("DROP TABLE passages_fts");
+      db.exec(SCHEMA.slice(SCHEMA.indexOf("CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts"), SCHEMA.indexOf("CREATE TRIGGER IF NOT EXISTS passages_ai")));
+      db.exec("INSERT INTO passages_fts(passages_fts) VALUES ('rebuild')");
+    })();
+  }
   const pageColumns = db.prepare("PRAGMA table_info(pages)").all() as { name: string }[];
   if (!pageColumns.some((c) => c.name === "separator_before")) db.exec("ALTER TABLE pages ADD COLUMN separator_before TEXT");
   const existing = new Set((db.prepare("PRAGMA table_info(books)").all() as { name: string }[]).map((c) => c.name));

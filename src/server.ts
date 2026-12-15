@@ -63,7 +63,7 @@ import { type PublicStore, snapshotReader } from "./public/store.js";
 import { ZoteroSync, commitPin, linkZotero, zoteroCiteInfo, zoteroReport } from "./zotero.js";
 import {
   type BookRow, type Corpus, ToolError, citePassage, corpusStatus, listBooks, listShelves, listTags, pinCitekey, readBook, renderPageAsync,
-  getBook, searchCorpus, tagCleanupPlan, unpinCitekey,
+  getBook, searchCorpus, searchLogLine, tagCleanupPlan, unpinCitekey,
 } from "./tools.js";
 
 const VERSION = "0.2.0";
@@ -129,7 +129,7 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
 
   server.registerTool("search_corpus", {
     title: "Search book text",
-    description: "Full-text search over the text of every indexed book. Returns ranked passages with book id, file_page (the position in the file, for read_book and cite_passage), page_kind (\"pdf_page\", or \"location\" for EPUB/MOBI, whose file_page is a reading location and nothing to cite), page_label (the printed page number to cite, PDF only), section, the book's shelves, and a snippet with matches in «». Copies of one file in several libraries count once. has_more says whether more results follow; pass next_offset as offset for them. page repeats file_page under its old name, for one release. Words are ANDed; put a phrase in double quotes; end a word with * for a prefix match.",
+    description: "Full-text search over the text of every indexed book. Returns ranked passages with book id, file_page (the position in the file, for read_book and cite_passage), page_kind (\"pdf_page\", or \"location\" for EPUB/MOBI, whose file_page is a reading location and nothing to cite), page_label (the printed page number to cite, PDF only), section, the book's shelves, and a snippet with matches in «». Copies of one file in several libraries count once. has_more says whether more results follow; pass next_offset as offset for them. page repeats file_page under its old name, for one release. Words are ANDed and match their other forms (network finds networks, networking); common words such as the, of and and are dropped unless quoted (dropped_words lists them); put a phrase in double quotes; end a word with * for a prefix match.",
     inputSchema: {
       query: z.string().min(1).describe('Words or "quoted phrases" to find'),
       book_id: bookId.optional().describe("Search within one book"),
@@ -142,7 +142,17 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
       advanced: z.boolean().optional().describe("Pass query to SQLite FTS5 unchanged (OR, NOT, NEAR(), column filters)"),
     },
     annotations: { title: "Search book text", ...readOnly },
-  }, (args) => run(() => json(searchCorpus(c, args))));
+  }, (args) => run(() => {
+    const started = performance.now();
+    try {
+      const result = searchCorpus(c, args);
+      console.error(searchLogLine(args, result, performance.now() - started));
+      return json(result);
+    } catch (error) {
+      console.error(searchLogLine(args, error, performance.now() - started));
+      throw error;
+    }
+  }));
 
   server.registerTool("list_books", {
     title: "List books",

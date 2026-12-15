@@ -235,6 +235,23 @@ export function toFtsQuery(query: string): string {
     .join(" ");
 }
 
+/**
+ * Common English words dropped from a plain query (Lucene's English stop set): they match nearly every
+ * passage and add almost nothing to BM25's ranking. Quoted phrases keep them, and a query made only of
+ * them is searched as written.
+ */
+const STOPWORDS = new Set(("a an and are as at be but by for if in into is it no not of on or such that the their " +
+  "then there these they this to was will with").split(" "));
+
+/** A plain query for FTS5 without its stop words, and the words dropped. */
+export function searchQuery(query: string): { match: string; dropped: string[] } {
+  const parts = [...query.matchAll(/"[^"]+"|\S+/g)].map((m) => m[0]);
+  const isStop = (p: string) => !p.startsWith('"') && !p.includes("*") && STOPWORDS.has(p.toLowerCase().replace(/[^\p{L}]/gu, ""));
+  const kept = parts.filter((p) => !isStop(p));
+  if (!kept.length) return { match: toFtsQuery(query), dropped: [] };
+  return { match: toFtsQuery(kept.join(" ")), dropped: parts.filter(isStop) };
+}
+
 export interface SearchArgs {
   query: string; book_id?: string; library?: string; shelf?: string; tag?: string; author?: string; limit?: number; offset?: number; advanced?: boolean;
 }
@@ -242,7 +259,7 @@ export interface SearchArgs {
 export function searchCorpus(c: Corpus, args: SearchArgs) {
   const limit = Math.min(Math.max(args.limit ?? 10, 1), 50);
   const offset = Math.max(Math.trunc(args.offset ?? 0), 0);
-  const match = args.advanced ? args.query : toFtsQuery(args.query);
+  const { match, dropped } = args.advanced ? { match: args.query, dropped: [] } : searchQuery(args.query);
   const bookId = args.book_id ? getBook(c, args.book_id).id : undefined;
   const where = ["passages_fts MATCH @match", "b.status = 'indexed'"];
   if (bookId) where.push("b.id = @book_id");
@@ -311,7 +328,23 @@ export function searchCorpus(c: Corpus, args: SearchArgs) {
     snippet: row.snippet,
   }));
   const hasMore = page.length > limit;
-  return { query: match, offset, count: results.length, has_more: hasMore, next_offset: hasMore ? offset + limit : null, results };
+  return { query: match, ...(dropped.length ? { dropped_words: dropped } : {}), offset, count: results.length, has_more: hasMore, next_offset: hasMore ? offset + limit : null, results };
+}
+
+/**
+ * One journal line per search, to find the searches that go wrong: little or nothing found, or the
+ * wrong sense of a stemmed word. The query is logged as given and as searched.
+ */
+export function searchLogLine(args: SearchArgs, outcome: ReturnType<typeof searchCorpus> | unknown, ms: number): string {
+  const { query, ...filters } = args;
+  const result = outcome && typeof outcome === "object" && "results" in outcome ? outcome as ReturnType<typeof searchCorpus> : undefined;
+  return `search ${JSON.stringify({
+    query, ...filters,
+    ...(result
+      ? { match: result.query, ...(result.dropped_words ? { dropped: result.dropped_words } : {}), count: result.count, has_more: result.has_more }
+      : { error: outcome instanceof Error ? outcome.message : String(outcome) }),
+    ms: Math.round(ms),
+  })}`;
 }
 
 export interface ListArgs { query?: string; library?: string; shelf?: string; tag?: string; include_unindexed?: boolean; limit?: number }

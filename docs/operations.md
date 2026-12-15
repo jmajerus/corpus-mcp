@@ -262,6 +262,15 @@ points toward time spent waiting or off CPU. On Linux, the service's
 `io.pressure` cgroup file can help identify disk I/O waits. Overlapping work
 can include requests awaiting a network reply.
 
+Every `search_corpus` call writes one `search {…}` line to the same journal: the
+query as given and as searched (`match`), any stop words dropped, the filters,
+`count`, `has_more`, and the time taken in `ms`; a search that fails has its `error` instead of the results. It's the evidence for tuning
+search (see "Stemming errors" in PLAN.md). To list searches that found nothing:
+
+```sh
+sudo journalctl -u corpus-mcp --since -30d -o cat | grep '^search ' | grep '"count":0'
+```
+
 ## Deployment
 
 [`deploy/`](../deploy/) holds systemd units, the rsync pull script, and the setup
