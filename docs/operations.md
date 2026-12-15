@@ -264,7 +264,7 @@ can include requests awaiting a network reply.
 
 Every `search_corpus` call writes one `search {…}` line to the same journal: the
 query as given and as searched (`match`), any stop words dropped, the filters,
-`count`, `has_more`, and the time taken in `ms`. It's the evidence for tuning
+`count`, `has_more`, and the time taken in `ms`; a search that fails has its `error` instead of the results. It's the evidence for tuning
 search (see "Stemming errors" in PLAN.md). To list searches that found nothing:
 
 ```sh

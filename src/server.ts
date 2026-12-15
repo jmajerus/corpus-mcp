@@ -144,9 +144,14 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
     annotations: { title: "Search book text", ...readOnly },
   }, (args) => run(() => {
     const started = performance.now();
-    const result = searchCorpus(c, args);
-    console.error(searchLogLine(args, result, performance.now() - started));
-    return json(result);
+    try {
+      const result = searchCorpus(c, args);
+      console.error(searchLogLine(args, result, performance.now() - started));
+      return json(result);
+    } catch (error) {
+      console.error(searchLogLine(args, error, performance.now() - started));
+      throw error;
+    }
   }));
 
   server.registerTool("list_books", {

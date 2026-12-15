@@ -238,6 +238,11 @@ describe("tools", () => {
     expect(JSON.parse(line.slice("search ".length))).toEqual({
       query: "the weak ties", match: '"weak" "ties"', dropped: ["the"], library: "main", limit: 5, count: 1, has_more: false, ms: 12,
     });
+    const bad = { query: "NEAR(", advanced: true };
+    let error: unknown;
+    try { searchCorpus(c, bad); } catch (e) { error = e; }
+    expect(JSON.parse(searchLogLine(bad, error, 3).slice("search ".length))).toMatchObject({ query: "NEAR(", advanced: true, ms: 3 });
+    expect(JSON.parse(searchLogLine(bad, error, 3).slice("search ".length)).error).toMatch(/^Search failed/);
   });
 
   it("matches other forms of a word", () => {

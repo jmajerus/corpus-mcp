@@ -335,11 +335,15 @@ export function searchCorpus(c: Corpus, args: SearchArgs) {
  * One journal line per search, to find the searches that go wrong: little or nothing found, or the
  * wrong sense of a stemmed word. The query is logged as given and as searched.
  */
-export function searchLogLine(args: SearchArgs, result: ReturnType<typeof searchCorpus>, ms: number): string {
+export function searchLogLine(args: SearchArgs, outcome: ReturnType<typeof searchCorpus> | unknown, ms: number): string {
   const { query, ...filters } = args;
+  const result = outcome && typeof outcome === "object" && "results" in outcome ? outcome as ReturnType<typeof searchCorpus> : undefined;
   return `search ${JSON.stringify({
-    query, match: result.query, ...(result.dropped_words ? { dropped: result.dropped_words } : {}), ...filters,
-    count: result.count, has_more: result.has_more, ms: Math.round(ms),
+    query, ...filters,
+    ...(result
+      ? { match: result.query, ...(result.dropped_words ? { dropped: result.dropped_words } : {}), count: result.count, has_more: result.has_more }
+      : { error: outcome instanceof Error ? outcome.message : String(outcome) }),
+    ms: Math.round(ms),
   })}`;
 }
 
