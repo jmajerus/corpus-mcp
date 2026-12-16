@@ -71,7 +71,14 @@ async function main(argv: string[]): Promise<void> {
       const { execFileSync } = await import("node:child_process");
       const value = (flag: string) => flags.flatMap((f, i) => (f === flag && flags[i + 1] ? [flags[i + 1]] : []));
       const unit = value("--yield-to")[0];
-      const active = () => { try { execFileSync("systemctl", ["is-active", "--quiet", unit]); return true; } catch { return false; } };
+      // A oneshot unit (the refresh) is "activating" while it runs; is-active succeeds only for "active".
+      const active = () => {
+        try {
+          return ["active", "activating", "deactivating", "reloading"].includes(execFileSync("systemctl", ["show", "-p", "ActiveState", "--value", unit], { encoding: "utf8" }).trim());
+        } catch {
+          return false;
+        }
+      };
       // Read-only, both: the dry run writes nothing. The index's schema isn't checked, so it runs against an index older than this code.
       const index = new Database(config.dbPath, { readonly: true, fileMustExist: true });
       const data = new Database(config.dataDbPath, { readonly: true, fileMustExist: true });
