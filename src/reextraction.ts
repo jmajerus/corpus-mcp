@@ -164,7 +164,7 @@ function stageBook(db: DB, data: DataStore, booksRoot: string, id: string, sourc
       if (next.pandocAdapterVersion) db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)").run(`pandoc_adapter:${id}`, String(next.pandocAdapterVersion));
       if (next.pandocVersion) db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)").run(`pandoc_auxiliary_covers:${id}`, JSON.stringify(next.auxiliaryCovers ?? []));
       db.prepare(`UPDATE books SET extractor_version = ?, page_count = ?, text_chars = ?, indexed_at = ?,
-        printed_isbns_version = NULL, printed_years_version = NULL, title_page_version = NULL WHERE id = ?`)
+        printed_isbns_version = NULL, printed_years_version = NULL, title_page_version = NULL, label_source = NULL WHERE id = ?`)
         .run(backend === "pandoc" ? PANDOC_EXTRACTOR_VERSION : 2, next.pages.length,
           db.prepare("SELECT COALESCE(SUM(LENGTH(text)),0) FROM pages WHERE book_id = ?").pluck().get(id), stamp, id);
     })();
@@ -173,7 +173,8 @@ function stageBook(db: DB, data: DataStore, booksRoot: string, id: string, sourc
         if (p.result.status === "review" || (p.result.status === "unchanged" && backend === "source")) continue;
         const a = p.result.anchor;
         if (p.kind === "anchor") {
-          const anchor: Anchor = { ...a, calibre_uuid: book.uuid!, sha256: book.sha256,
+          // An EPUB: its locations have no printed numbers (storeAnchor works the labels out again anyway).
+          const anchor: Anchor = { ...a, calibre_uuid: book.uuid!, sha256: book.sha256, label_source: "unpaginated",
             page_label: newPages[a.start_page].label, end_page_label: newPages[a.end_page].label, section: newPages[a.start_page].section_path };
           const response = storeAnchor({ db, data } as Corpus, { excludeTags: [] }, { quote_id: p.id, anchor });
           if (response.status !== 200) throw new Error(`Staged anchor #${p.id} failed verification.`);

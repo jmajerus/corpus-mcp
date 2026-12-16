@@ -324,7 +324,7 @@ describe("tools", () => {
     });
     expect(pdfCite.locator).toEqual({ label: "page", locator: "1-2" });
     expect(pdfCite.position).toEqual({
-      file_page: 3, end_file_page: 4, page_kind: "page", section: "Part One › Chapter 1", page_label: "1", end_page_label: "2", page: 3, end_page: 4,
+      file_page: 3, end_file_page: 4, page_kind: "page", label_source: "pdf", section: "Part One › Chapter 1", page_label: "1", end_page_label: "2", page: 3, end_page: 4,
     });
     // The same passage by its old names, and by the printed numbers.
     expect(citePassage(c, { book_id: "main:1", page: 3, end_page: 4 }).position).toEqual(pdfCite.position);
@@ -341,7 +341,7 @@ describe("tools", () => {
     const epubCite = citePassage(c, { book_id: "main:2", file_page: 1 });
     expect(epubCite.csl).toEqual({ id: "calibre:uuid-2", type: "book", title: "Echoes", author: [{ family: "Writer", given: "Cy" }] });
     expect(epubCite.locator).toBeNull();
-    expect(epubCite.position).toMatchObject({ page_kind: "location", section: "Alpha" });
+    expect(epubCite.position).toMatchObject({ page_kind: "location", section: "Alpha", label_source: "unpaginated" });
     expect(epubCite.warnings.join(" ")).toMatch(/not page numbers/);
     expect(epubCite).toMatchObject({ bibtex: null, isbn: null });
     expect(epubCite.warnings.join(" ")).toMatch(/no publication year.*no BibTeX entry or valid ISBN/s);

@@ -36,7 +36,8 @@ async function main(argv: string[]): Promise<void> {
       // Changes the scan sees in Calibre go to the change log, unless an admin job already logged them.
       const record = (changes: Parameters<typeof notYetLogged>[1]) => recordChanges(data, notYetLogged(data, changes));
       const summary = scanLibraries(config, db, { force: flags.includes("--force"), log: (m) => console.error(m), record });
-      // Pinned page numberings (pin_page_labels) into the index, and quote-mcp's anchors on those books.
+      // Pinned page numberings (pin_page_labels) into the index, and quote-mcp's anchors on those books; then
+      // books.label_source for every book that doesn't have it yet (src/label-source.ts).
       const labels = applyPageLabelPins(db, data, config.booksRoot);
       if (labels.books || labels.anchors) console.error(`page labels: ${labels.pages} page(s) on ${labels.books} book(s) relabelled, ${labels.anchors} anchor(s) updated`);
       if (labels.stale.length) console.error(`page labels: pinned for another file, not applied: ${labels.stale.join(", ")}`);

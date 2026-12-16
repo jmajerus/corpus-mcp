@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS books (
   extractor_version INTEGER,
   reflowable INTEGER,
   page_count INTEGER,
+  label_source TEXT,                 -- where page labels come from: pdf, file, pinned, unpaginated (src/label-source.ts); null until the refresh decides
   status TEXT NOT NULL,              -- indexed | no_file | failed
   error TEXT,
   indexed_at TEXT NOT NULL
@@ -155,6 +156,7 @@ const ADDED_BOOK_COLUMNS: Record<string, string> = {
   title_page: "TEXT",
   title_page_version: "INTEGER",
   added: "TEXT",
+  label_source: "TEXT",
 };
 
 function migrate(db: DB): void {

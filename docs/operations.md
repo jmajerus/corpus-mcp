@@ -140,7 +140,11 @@ way (§2 of the brief; [src/anchors.ts](../src/anchors.ts)):
 anything (its hint is `file_page`; `page` is still accepted), `POST /api/anchors` stores where a quote-mcp quote is (checked
 against the book first), `DELETE /api/anchors/<quote id>` removes one, and
 `GET /api/anchors/changes?since=N` numbers every change, including those
-each scan makes when it finds anchors again or orphans them. The feed's `log`
+each scan makes when it finds anchors again or orphans them. Verify, its anchor,
+`closest`, and every anchor in the feed carry `label_source`; for `file` and
+`unpaginated` their `page_label` and `locator` are null (see
+[Printed pages](tools.md#printed-pages)). A refresh that changes an anchor's labels
+or `label_source` on an unchanged file is a `reanchored` change. The feed's `log`
 id changes only when the numbering starts over.
 
 ## Calibre jobs

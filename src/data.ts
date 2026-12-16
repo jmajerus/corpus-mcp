@@ -6,7 +6,7 @@ import path from "node:path";
  * data.db: primary data that cannot be rebuilt from the books (pinned citekeys now, quotes next).
  * Unlike the index it is never deleted or regenerated, and `corpus-mcp backup` copies it nightly.
  */
-export const DATA_SCHEMA_VERSION = 19;
+export const DATA_SCHEMA_VERSION = 20;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS anchors (
   suffix TEXT NOT NULL,
   text TEXT NOT NULL,
   reading TEXT,                      -- the printed reading, when text lost letters to ligatures (verify's restored)
+  label_source TEXT,                 -- where its page labels come from (src/label-source.ts); page_label is null unless printed numbering
   status TEXT NOT NULL CHECK (status IN ('verified', 'orphaned')),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -229,7 +230,8 @@ CREATE TABLE IF NOT EXISTS health_reports (
 );
 -- A book's printed page numbering, pinned by a person or agent (pin_page_labels) for a PDF whose page-label
 -- metadata is missing or wrong. The refresh writes it into the index (src/printed-pages.ts); sha256 is the
--- file it was pinned against, and a pin with no ranges is a clear, which the refresh undoes and then drops.
+-- file it was pinned against. unpaginated = 1 (ranges '[]') says the PDF has no printed pages: every label
+-- null. A pin with no ranges and unpaginated = 0 is a clear, which the refresh undoes and then drops.
 CREATE TABLE IF NOT EXISTS page_label_pins (
   calibre_uuid TEXT PRIMARY KEY COLLATE NOCASE,
   book_id TEXT NOT NULL,
@@ -237,7 +239,8 @@ CREATE TABLE IF NOT EXISTS page_label_pins (
   ranges TEXT NOT NULL,              -- JSON [{ file_page, page_label }], each running to the next
   sha256 TEXT,
   pinned_at TEXT NOT NULL,
-  pinned_by TEXT
+  pinned_by TEXT,
+  unpaginated INTEGER NOT NULL DEFAULT 0
 );
 -- Open books asked for (src/open-books.ts): where each download stands. Once staged it is a file on the
 -- Upload page like any other; whether it was then added is read from the index.
@@ -292,6 +295,9 @@ export function openDataStore(dbPath: string): DataStore {
   const quoteColumns = new Set((db.prepare("PRAGMA table_info(quotes)").all() as { name: string }[]).map((c) => c.name));
   const anchorColumns = new Set((db.prepare("PRAGMA table_info(anchors)").all() as { name: string }[]).map((c) => c.name));
   if (!anchorColumns.has("reading")) db.exec("ALTER TABLE anchors ADD COLUMN reading TEXT");
+  if (!anchorColumns.has("label_source")) db.exec("ALTER TABLE anchors ADD COLUMN label_source TEXT");
+  const pinColumns = new Set((db.prepare("PRAGMA table_info(page_label_pins)").all() as { name: string }[]).map((c) => c.name));
+  if (!pinColumns.has("unpaginated")) db.exec("ALTER TABLE page_label_pins ADD COLUMN unpaginated INTEGER NOT NULL DEFAULT 0");
   const zoteroColumns = new Set((db.prepare("PRAGMA table_info(zotero_items)").all() as { name: string }[]).map((c) => c.name));
   if (!zoteroColumns.has("replaces")) {
     // Mirrors from before merges were followed: add the column and fetch everything again to fill it.

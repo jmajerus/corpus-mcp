@@ -4,6 +4,7 @@ import { type DataStore, pinnedByKey, resolveUuid } from "./data.js";
 import type { DB } from "./db.js";
 import { type HoldingsBook, hasText, holdingsBook, holdingsBookRows } from "./holdings.js";
 import { isbn13, validIsbn } from "./isbn.js";
+import { type LabelSource, type LabelView, labelToSend, labelView } from "./label-source.js";
 import { CONTEXT, MAX_QUOTE, type QuoteAnchor, find, joinedPageText, locate, pagesOf, suggestions } from "./quotes.js";
 import { type BookRow, type Corpus, ToolError, citePassage } from "./tools.js";
 
@@ -19,7 +20,11 @@ import { type BookRow, type Corpus, ToolError, citePassage } from "./tools.js";
 export interface Anchor {
   calibre_uuid: string; sha256: string | null;
   start_page: number; start_offset: number; end_page: number; end_offset: number;
-  page_label: string | null; end_page_label: string | null; section: string | null;
+  /** Printed page labels: null unless label_source is printed numbering (pinned, pdf, inferred, zotero_pages). */
+  page_label: string | null; end_page_label: string | null;
+  /** Where the book's page labels come from (src/label-source.ts); "file" and "unpaginated" have no printed page to cite. */
+  label_source: LabelSource | null;
+  section: string | null;
   prefix: string; suffix: string; text: string;
   /**
    * The printed reading, when the stored text lost letters to ligatures ("This" where text has "Tis"): what
@@ -34,6 +39,7 @@ interface AnchorRow {
   start_page: number; start_offset: number; end_page: number; end_offset: number;
   page_label: string | null; end_page_label: string | null; section_path: string | null;
   prefix: string; suffix: string; text: string; reading: string | null; status: "verified" | "orphaned"; created_at: string; updated_at: string;
+  label_source: LabelSource | null;
 }
 
 type ChangeKind = "stored" | "replaced" | "reanchored" | "orphaned" | "found" | "deleted";
@@ -88,10 +94,8 @@ function matchedTo(c: Corpus, o: AnchorOptions, key: string): BookRow[] {
   return candidates.filter((b) => holdingsBook(c, b, o.zoteroLibrary).zotero?.key === key);
 }
 
-function labels(db: DB, bookId: string) {
-  const page = db.prepare<[string, number], { label: string | null; section_path: string | null }>("SELECT label, section_path FROM pages WHERE book_id = ? AND page_index = ?");
-  return (n: number) => page.get(bookId, n);
-}
+/** A book's labels as quote-mcp is sent them (src/label-source.ts), with a pin not yet in the index applied. */
+const viewOf = (c: Corpus, book: BookRow): LabelView => labelView(c.db, c.data, book);
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -155,14 +159,13 @@ function locator(start: string | null, end: string | null): string | null {
   return start ? `p. ${start}${end && end !== start ? `–${end}` : ""}` : null;
 }
 
-function anchorOf(c: Corpus, book: BookRow, a: QuoteAnchor): Anchor {
-  const label = labels(c.db, book.id);
-  const s = label(a.start_page);
-  const e = label(a.end_page);
+function anchorOf(c: Corpus, book: BookRow, a: QuoteAnchor, view = viewOf(c, book)): Anchor {
+  const onPage = c.db.prepare("SELECT 1 FROM pages WHERE book_id = ? AND page_index = ?").pluck().get(book.id, a.start_page);
   return {
     calibre_uuid: book.uuid!, sha256: book.sha256,
     start_page: a.start_page, start_offset: a.start_offset, end_page: a.end_page, end_offset: a.end_offset,
-    page_label: s?.label ?? null, end_page_label: e?.label ?? null, section: s ? sectionAt(c.db, book.id, a.start_page, a.start_offset) : null,
+    page_label: view.label(a.start_page), end_page_label: view.label(a.end_page), label_source: view.source,
+    section: onPage ? sectionAt(c.db, book.id, a.start_page, a.start_offset) : null,
     prefix: a.prefix, suffix: a.suffix, text: a.text,
     ...(a.reading && a.reading !== a.text ? { reading: a.reading } : {}),
   };
@@ -170,7 +173,7 @@ function anchorOf(c: Corpus, book: BookRow, a: QuoteAnchor): Anchor {
 
 const fromRow = (r: AnchorRow): Anchor => ({
   calibre_uuid: r.calibre_uuid, sha256: r.sha256, start_page: r.start_page, start_offset: r.start_offset, end_page: r.end_page,
-  end_offset: r.end_offset, page_label: r.page_label, end_page_label: r.end_page_label, section: r.section_path,
+  end_offset: r.end_offset, page_label: r.page_label, end_page_label: r.end_page_label, label_source: r.label_source, section: r.section_path,
   prefix: r.prefix, suffix: r.suffix, text: r.text, ...(r.reading ? { reading: r.reading } : {}),
 });
 
@@ -180,7 +183,10 @@ const bad = (error: string): ApiAnswer => ({ status: 400, body: { error } });
 /**
  * POST /api/verify: is this text in this book, and where? save_quote's check, without the save. `file_page`
  * (a position in the file; `page` is its deprecated name) says where to look first. Answers carry
- * `file_page` and `page_label` (the printed number, PDF only); `page` in `closest` is file_page's old name.
+ * `file_page`, `page_label` (the printed number), and `label_source` (where labels come from); `page` in
+ * `closest` is file_page's old name. For "file" (a PDF's file positions) and "unpaginated" (EPUB, MOBI, or a
+ * PDF pinned unpaginated), page_label, end_page_label, and locator are null, so a file position is never
+ * cited as a printed page. A pin not yet in the index counts at once (src/label-source.ts labelView).
  */
 export function verifyPassage(c: Corpus, o: AnchorOptions, body: unknown): ApiAnswer {
   if (!isObject(body)) return bad("Send { book, text, file_page? }.");
@@ -213,10 +219,14 @@ export function verifyPassage(c: Corpus, o: AnchorOptions, body: unknown): ApiAn
   if (!found) {
     // A book with too little text to judge by can't say the passage isn't there.
     if (!hasText(book)) return { status: 404, body: { error: "no-text", book: named } };
-    const label = labels(c.db, book.id);
+    const view = viewOf(c, book);
+    const section = c.db.prepare<[string, number], string | null>("SELECT section_path FROM pages WHERE book_id = ? AND page_index = ?").pluck();
     const closest = suggestions(c, book, wanted).map((s) => {
-      const l = label(s.page - 1);
-      return { file_page: s.page, page_label: l?.label ?? null, section: l?.section_path ?? null, locator: locator(l?.label ?? null, null), snippet: s.snippet, page: s.page };
+      const label = view.label(s.page - 1);
+      return {
+        file_page: s.page, page_label: label, label_source: view.source, section: section.get(book.id, s.page - 1) ?? null,
+        locator: locator(label, null), snippet: s.snippet, page: s.page,
+      };
     });
     return { status: 200, body: { match: false, closest, book: named } };
   }
@@ -235,7 +245,7 @@ export function verifyPassage(c: Corpus, o: AnchorOptions, body: unknown): ApiAn
     body: {
       match: true, exact: wanted === text, text, ...restored, locator: locator(anchor.page_label, anchor.end_page_label),
       file_page: anchor.start_page + 1, end_file_page: anchor.end_page + 1, page_label: anchor.page_label, end_page_label: anchor.end_page_label,
-      section: anchor.section, anchor, book: named,
+      label_source: anchor.label_source, section: anchor.section, anchor, book: named,
     },
   };
 }
@@ -258,12 +268,12 @@ export function recordChange(data: DataStore, quoteId: number, kind: ChangeKind,
 function writeAnchor(data: DataStore, quoteId: number, book: BookRow, a: Anchor, status: "verified" | "orphaned", at: string): void {
   data.prepare(`
     INSERT INTO anchors (quote_id, calibre_uuid, book_id, sha256, start_page, start_offset, end_page, end_offset, page_label, end_page_label,
-      section_path, prefix, suffix, text, reading, status, created_at, updated_at)
+      label_source, section_path, prefix, suffix, text, reading, status, created_at, updated_at)
     VALUES (@quote_id, @calibre_uuid, @book_id, @sha256, @start_page, @start_offset, @end_page, @end_offset, @page_label, @end_page_label,
-      @section, @prefix, @suffix, @text, @reading, @status, @at, @at)
+      @label_source, @section, @prefix, @suffix, @text, @reading, @status, @at, @at)
     ON CONFLICT (quote_id) DO UPDATE SET calibre_uuid = excluded.calibre_uuid, book_id = excluded.book_id, sha256 = excluded.sha256,
       start_page = excluded.start_page, start_offset = excluded.start_offset, end_page = excluded.end_page, end_offset = excluded.end_offset,
-      page_label = excluded.page_label, end_page_label = excluded.end_page_label, section_path = excluded.section_path,
+      page_label = excluded.page_label, end_page_label = excluded.end_page_label, label_source = excluded.label_source, section_path = excluded.section_path,
       prefix = excluded.prefix, suffix = excluded.suffix, text = excluded.text, reading = excluded.reading, status = excluded.status,
       updated_at = excluded.updated_at`)
     .run({ quote_id: quoteId, book_id: book.id, ...a, reading: a.reading ?? null, status, at });
@@ -351,28 +361,65 @@ export function anchorChanges(c: Corpus, since: string | null, limit = 500): Api
 }
 
 /**
+ * An anchor whose book file is unchanged keeps its place; its page labels, label_source, and section are
+ * brought up to date (a pin, a label source decided since, an anchor stored before sectionAt). A verified
+ * one that changed is a reanchored change quote-mcp follows. An orphaned one takes its book's label_source
+ * and loses labels that aren't printed numbering, quietly: the feed announces an orphan only once.
+ * Whether it changed.
+ */
+function refreshInPlace(c: Corpus, book: BookRow, r: AnchorRow, view: LabelView): boolean {
+  return refreshed(c, book, r, view) !== null;
+}
+
+/** refreshInPlace's work: the anchor as it now is, or null when nothing changed. */
+function refreshed(c: Corpus, book: BookRow, r: AnchorRow, view: LabelView): Anchor | null {
+  const at = new Date().toISOString();
+  if (r.status === "orphaned") {
+    // Its pages are in the file it was last found in, so its labels stay, unless they aren't printed numbering.
+    const labels = [view.source, labelToSend(r.page_label, view.source), labelToSend(r.end_page_label, view.source)] as const;
+    if (labels[0] === r.label_source && labels[1] === r.page_label && labels[2] === r.end_page_label) return null;
+    c.data.prepare("UPDATE anchors SET label_source = ?, page_label = ?, end_page_label = ?, updated_at = ? WHERE quote_id = ?").run(...labels, at, r.quote_id);
+    return { ...fromRow(r), label_source: labels[0], page_label: labels[1], end_page_label: labels[2] };
+  }
+  const anchor = anchorOf(c, book, fromRow(r), view);
+  if (sameAnchor(fromRow(r), anchor)) return null;
+  c.data.transaction(() => {
+    writeAnchor(c.data, r.quote_id, book, anchor, "verified", at);
+    recordChange(c.data, r.quote_id, "reanchored", "verified", anchor, at);
+  })();
+  return anchor;
+}
+
+/**
+ * After a page-label pin reaches the index: the anchors on that book's file take its labels and
+ * label_source (refreshInPlace). The number of verified anchors changed.
+ */
+export function relabelAnchors(db: DB, data: DataStore, bookId: string): number {
+  const c = { db, data } as Corpus;
+  const book = db.prepare<[string], BookRow>("SELECT * FROM books WHERE id = ? AND status = 'indexed'").get(bookId);
+  if (!book?.uuid) return 0;
+  const view = labelView(db, data, book);
+  const rows = data.prepare("SELECT * FROM anchors WHERE calibre_uuid = ? COLLATE NOCASE AND sha256 IS ?").all(book.uuid, book.sha256) as AnchorRow[];
+  return rows.filter((r) => refreshInPlace(c, book, r, view) && r.status === "verified").length;
+}
+
+/**
  * After a scan, as reanchorQuotes does for corpus-mcp's own quotes: anchors whose book file changed are
  * found again by their wording (near the old place, then anywhere) or orphaned; an orphaned anchor is
- * tried again when its book's file changes again. Each outcome is a change quote-mcp follows.
+ * tried again when its book's file changes again. An anchor whose file is unchanged is brought up to date
+ * where it is (refreshInPlace). Each outcome is a change quote-mcp follows.
  */
 export function reanchorAnchors(db: DB, data: DataStore): { reanchored: number; orphaned: number; found: number } {
   const c = { db, data } as Corpus;
   const byUuid = db.prepare<[string], BookRow>("SELECT * FROM books WHERE uuid = ? AND status = 'indexed' ORDER BY id");
+  const views = new Map<string, LabelView>();
+  const view = (book: BookRow) => views.get(book.id) ?? views.set(book.id, labelView(db, data, book)).get(book.id)!;
   const counts = { reanchored: 0, orphaned: 0, found: 0 };
   for (const r of data.prepare("SELECT * FROM anchors").all() as AnchorRow[]) {
     // An anchor left on a record since merged into another is looked for in the record that stands for it.
     const book = byUuid.get(resolveUuid(data, r.calibre_uuid));
     if (book && book.sha256 === r.sha256) {
-      // Same file, same place; only the section may be out of date (one stored before sectionAt).
-      if (r.status !== "verified") continue;
-      const section = sectionAt(db, book.id, r.start_page, r.start_offset);
-      if (section === r.section_path) continue;
-      const at = new Date().toISOString();
-      data.transaction(() => {
-        data.prepare("UPDATE anchors SET section_path = ?, updated_at = ? WHERE quote_id = ?").run(section, at, r.quote_id);
-        recordChange(data, r.quote_id, "reanchored", "verified", { ...fromRow(r), section }, at);
-      })();
-      counts.reanchored++;
+      if (refreshInPlace(c, book, r, view(book)) && r.status === "verified") counts.reanchored++;
       continue;
     }
     if (!book && r.status === "orphaned") continue;
@@ -388,7 +435,7 @@ export function reanchorAnchors(db: DB, data: DataStore): { reanchored: number; 
     const at = new Date().toISOString();
     data.transaction(() => {
       if (hit && book) {
-        const anchor = anchorOf(c, book, hit);
+        const anchor = anchorOf(c, book, hit, view(book));
         writeAnchor(data, r.quote_id, book, anchor, "verified", at);
         const kind = r.status === "orphaned" ? "found" : "reanchored";
         recordChange(data, r.quote_id, kind, "verified", anchor, at);
@@ -397,8 +444,11 @@ export function reanchorAnchors(db: DB, data: DataStore): { reanchored: number; 
         // Remember which file it failed against, so the next scan doesn't search the same file again; with no
         // book, none, so the book coming back (even with the same file) is searched.
         data.prepare("UPDATE anchors SET status = 'orphaned', sha256 = ?, updated_at = ? WHERE quote_id = ?").run(book?.sha256 ?? null, at, r.quote_id);
+        // It keeps its last place (the file it was last found in, sha256 included), with the label_source of the
+        // file it was looked for in, and no labels that file's source doesn't print; the event says the same.
+        const last = (book && refreshed(c, book, { ...r, status: "orphaned", sha256: book.sha256 }, view(book))) || null;
         if (r.status !== "orphaned") {
-          recordChange(data, r.quote_id, "orphaned", "orphaned", fromRow(r), at);
+          recordChange(data, r.quote_id, "orphaned", "orphaned", last ? { ...last, sha256: r.sha256 } : fromRow(r), at);
           counts.orphaned++;
         }
       }
