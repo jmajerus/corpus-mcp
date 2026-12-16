@@ -42,9 +42,14 @@ export function applyPageLabelPins(db: DB, data: DataStore, booksRoot: string): 
   const books = db.prepare<[string], PinnedBook>("SELECT id, uuid, title, sha256, file_path, page_count, reflowable FROM books WHERE uuid = ? COLLATE NOCASE AND status = 'indexed' AND NOT reflowable");
   const current = db.prepare<[string], { page_index: number; label: string | null }>("SELECT page_index, label FROM pages WHERE book_id = ? ORDER BY page_index");
   const setLabel = db.prepare("UPDATE pages SET label = ? WHERE book_id = ? AND page_index = ?");
+  const settle = (book: PinnedBook, source: LabelSource) => {
+    db.prepare("UPDATE books SET label_source = ? WHERE id = ?").run(source, book.id);
+    counts.anchors += relabelAnchors(db, data, book.id);
+  };
   for (const pin of pins) {
-    // A clear is done once applied; its row goes first, so the anchors below read the book's own source.
-    if (isClear(pin)) data.prepare("DELETE FROM page_label_pins WHERE calibre_uuid = ? AND ranges = '[]' AND unpaginated = 0").run(pin.calibre_uuid);
+    // A clear's books, restored; and whether one couldn't be (its file unreadable), so the clear stays for the next refresh.
+    const restored: PinnedBook[] = [];
+    let unrestored = false;
     for (const book of books.all(pin.calibre_uuid)) {
       if (!isClear(pin) && !pinHolds(pin, book.sha256)) { counts.stale.push(book.id); continue; }
       let wanted: (string | null)[];
@@ -52,7 +57,7 @@ export function applyPageLabelPins(db: DB, data: DataStore, booksRoot: string): 
       else if (pin.ranges.length) wanted = pinnedLabels(pin.ranges, book.page_count);
       else {
         const labels = pdfLabels(booksRoot, book);
-        if (!labels) continue;
+        if (!labels) { unrestored = true; continue; }
         wanted = labels;
       }
       const changed = current.all(book.id).filter((p) => (wanted[p.page_index] ?? null) !== p.label);
@@ -63,9 +68,15 @@ export function applyPageLabelPins(db: DB, data: DataStore, booksRoot: string): 
         recordChanges(data, [{ kind: "page_labels_applied", source: "cli", book_id: book.id, calibre_uuid: book.uuid, title: book.title,
           detail: pin.unpaginated ? "unpaginated: no printed page numbers" : pin.ranges.length ? pin.ranges.map((r) => `file_page ${r.file_page} = ${r.page_label}`).join("; ") : "cleared: the PDF's own labels" }]);
       }
-      // A cleared book's source is what its restored labels say.
-      db.prepare("UPDATE books SET label_source = ? WHERE id = ?").run(isClear(pin) ? storedLabelSource(db, book) : pin.unpaginated ? "unpaginated" : "pinned", book.id);
-      counts.anchors += relabelAnchors(db, data, book.id);
+      if (isClear(pin)) restored.push(book);
+      else settle(book, pin.unpaginated ? "unpaginated" : "pinned");
+    }
+    // A clear is done once every copy has the PDF's own labels back (a copy not indexed gets them when it is
+    // extracted again). Its row goes before the anchors are relabelled, so they read the book's own source;
+    // until then labelView sends no labels for the book.
+    if (isClear(pin) && !unrestored) {
+      data.prepare("DELETE FROM page_label_pins WHERE calibre_uuid = ? AND ranges = '[]' AND unpaginated = 0").run(pin.calibre_uuid);
+      for (const book of restored) settle(book, storedLabelSource(db, book));
     }
   }
   updateLabelSources(db, data);

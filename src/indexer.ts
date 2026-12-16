@@ -345,7 +345,8 @@ function writeBook(db: DB, preset: PresetName, id: string, library: string, fold
   const row: Record<string, unknown> = {
     id, library, folder, ...metadataColumns(m, preset),
     format: null, file_path: null, file_size: null, file_mtime: null, sha256: null,
-    extractor_version: EXTRACTOR_VERSION, reflowable: null, page_count: null, error: null,
+    // label_source is decided again by the refresh (src/label-source.ts) for the new file's labels.
+    extractor_version: EXTRACTOR_VERSION, reflowable: null, page_count: null, error: null, label_source: null,
     printed_isbns: null, printed_isbns_version: null, printed_years: null, printed_years_version: null, printed_year: null, title_page: null, title_page_version: null, paper_ids: null, paper_ids_version: null, text_chars: null,
     indexed_at: new Date().toISOString(), ...fields,
   };

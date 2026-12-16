@@ -368,21 +368,26 @@ export function anchorChanges(c: Corpus, since: string | null, limit = 500): Api
  * Whether it changed.
  */
 function refreshInPlace(c: Corpus, book: BookRow, r: AnchorRow, view: LabelView): boolean {
+  return refreshed(c, book, r, view) !== null;
+}
+
+/** refreshInPlace's work: the anchor as it now is, or null when nothing changed. */
+function refreshed(c: Corpus, book: BookRow, r: AnchorRow, view: LabelView): Anchor | null {
   const at = new Date().toISOString();
   if (r.status === "orphaned") {
     // Its pages are in the file it was last found in, so its labels stay, unless they aren't printed numbering.
     const labels = [view.source, labelToSend(r.page_label, view.source), labelToSend(r.end_page_label, view.source)] as const;
-    if (labels[0] === r.label_source && labels[1] === r.page_label && labels[2] === r.end_page_label) return false;
+    if (labels[0] === r.label_source && labels[1] === r.page_label && labels[2] === r.end_page_label) return null;
     c.data.prepare("UPDATE anchors SET label_source = ?, page_label = ?, end_page_label = ?, updated_at = ? WHERE quote_id = ?").run(...labels, at, r.quote_id);
-    return true;
+    return { ...fromRow(r), label_source: labels[0], page_label: labels[1], end_page_label: labels[2] };
   }
   const anchor = anchorOf(c, book, fromRow(r), view);
-  if (sameAnchor(fromRow(r), anchor)) return false;
+  if (sameAnchor(fromRow(r), anchor)) return null;
   c.data.transaction(() => {
     writeAnchor(c.data, r.quote_id, book, anchor, "verified", at);
     recordChange(c.data, r.quote_id, "reanchored", "verified", anchor, at);
   })();
-  return true;
+  return anchor;
 }
 
 /**
@@ -439,10 +444,11 @@ export function reanchorAnchors(db: DB, data: DataStore): { reanchored: number; 
         // Remember which file it failed against, so the next scan doesn't search the same file again; with no
         // book, none, so the book coming back (even with the same file) is searched.
         data.prepare("UPDATE anchors SET status = 'orphaned', sha256 = ?, updated_at = ? WHERE quote_id = ?").run(book?.sha256 ?? null, at, r.quote_id);
-        // It keeps its last place, against the file it was looked for in: that file's labels.
-        if (book) refreshInPlace(c, book, { ...r, status: "orphaned", sha256: book.sha256 }, view(book));
+        // It keeps its last place (the file it was last found in, sha256 included), with the label_source of the
+        // file it was looked for in, and no labels that file's source doesn't print; the event says the same.
+        const last = (book && refreshed(c, book, { ...r, status: "orphaned", sha256: book.sha256 }, view(book))) || null;
         if (r.status !== "orphaned") {
-          recordChange(data, r.quote_id, "orphaned", "orphaned", fromRow(r), at);
+          recordChange(data, r.quote_id, "orphaned", "orphaned", last ? { ...last, sha256: r.sha256 } : fromRow(r), at);
           counts.orphaned++;
         }
       }

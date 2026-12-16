@@ -164,7 +164,7 @@ function stageBook(db: DB, data: DataStore, booksRoot: string, id: string, sourc
       if (next.pandocAdapterVersion) db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)").run(`pandoc_adapter:${id}`, String(next.pandocAdapterVersion));
       if (next.pandocVersion) db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)").run(`pandoc_auxiliary_covers:${id}`, JSON.stringify(next.auxiliaryCovers ?? []));
       db.prepare(`UPDATE books SET extractor_version = ?, page_count = ?, text_chars = ?, indexed_at = ?,
-        printed_isbns_version = NULL, printed_years_version = NULL, title_page_version = NULL WHERE id = ?`)
+        printed_isbns_version = NULL, printed_years_version = NULL, title_page_version = NULL, label_source = NULL WHERE id = ?`)
         .run(backend === "pandoc" ? PANDOC_EXTRACTOR_VERSION : 2, next.pages.length,
           db.prepare("SELECT COALESCE(SUM(LENGTH(text)),0) FROM pages WHERE book_id = ?").pluck().get(id), stamp, id);
     })();

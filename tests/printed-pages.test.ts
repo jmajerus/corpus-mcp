@@ -322,4 +322,43 @@ describe("pinning page labels", () => {
       .toEqual({ page_label: null, end_page_label: null, label_source: "file", status: "orphaned" });
     expect(reanchorAnchors(c.db, c.data)).toEqual({ reanchored: 0, orphaned: 0, found: 0 });
   });
+
+  it("orphans an anchor with the label_source it now has, in the event as in the row", () => {
+    // Stored before label_source, against a file since replaced, and not in the new one.
+    c.data.prepare("UPDATE anchors SET sha256 = 'an-old-file', text = 'Words this book never had.', page_label = '13', end_page_label = '13', label_source = NULL WHERE quote_id = 877").run();
+    const since = (anchorChanges(c, "0").body as { last: number }).last;
+    expect(reanchorAnchors(c.db, c.data)).toMatchObject({ orphaned: 1 });
+    const [change] = (anchorChanges(c, String(since)).body as { changes: { quote_id: number; kind: string; anchor: Anchor }[] }).changes;
+    expect(change).toMatchObject({ quote_id: 877, kind: "orphaned", anchor: { sha256: "an-old-file", page_label: null, end_page_label: null, label_source: "file" } });
+    expect(c.data.prepare("SELECT page_label, label_source, status FROM anchors WHERE quote_id = 877").get()).toEqual({ page_label: null, label_source: "file", status: "orphaned" });
+  });
+
+  it("keeps a clear until the PDF's own labels are back", () => {
+    const db = openDatabase(config.dbPath);
+    pinPageLabels(c, { book_id: "main:14", file_page: 4, page_label: "3" });
+    applyPageLabelPins(db, c.data, root);
+    pinPageLabels(c, { book_id: "main:14", clear: true });
+    // The file can't be read this time: the pinned labels stay, and so does the clear, to be tried again.
+    const file = db.prepare("SELECT file_path FROM books WHERE id = 'main:14'").pluck().get() as string;
+    db.prepare("UPDATE books SET file_path = 'missing.pdf' WHERE id = 'main:14'").run();
+    applyPageLabelPins(db, c.data, root);
+    expect(c.data.prepare("SELECT COUNT(*) FROM page_label_pins").pluck().get()).toBe(1);
+    expect(verifyPassage(c, o, { book: "main:14", text: "Te dierent eects of crafsmanship" }).body).toMatchObject({ page_label: null, label_source: "file" });
+    db.prepare("UPDATE books SET file_path = ? WHERE id = 'main:14'").run(file);
+    applyPageLabelPins(db, c.data, root);
+    expect(c.data.prepare("SELECT COUNT(*) FROM page_label_pins").pluck().get()).toBe(0);
+    expect(c.db.prepare("SELECT label, (SELECT label_source FROM books WHERE id = 'main:14') AS source FROM pages WHERE book_id = 'main:14' AND page_index = 3").get())
+      .toEqual({ label: "4", source: "file" });
+    db.close();
+  });
+
+  it("decides a re-extracted book's label_source again", () => {
+    const db = openDatabase(config.dbPath);
+    db.prepare("UPDATE books SET label_source = 'pinned' WHERE id = 'main:14'").run();
+    scanLibraries(config, db, { force: true });
+    expect(db.prepare("SELECT label_source FROM books WHERE id = 'main:14'").pluck().get()).toBeNull();
+    applyPageLabelPins(db, c.data, root);
+    expect(db.prepare("SELECT label_source FROM books WHERE id = 'main:14'").pluck().get()).toBe("file");
+    db.close();
+  });
 });
