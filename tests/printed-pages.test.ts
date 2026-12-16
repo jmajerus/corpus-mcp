@@ -352,11 +352,13 @@ describe("pinning page labels", () => {
     db.close();
   });
 
-  it("decides a re-extracted book's label_source again", () => {
+  it("decides a re-extracted book's label_source again, when it is extracted", () => {
     const db = openDatabase(config.dbPath);
     db.prepare("UPDATE books SET label_source = 'pinned' WHERE id = 'main:14'").run();
     scanLibraries(config, db, { force: true });
-    expect(db.prepare("SELECT label_source FROM books WHERE id = 'main:14'").pluck().get()).toBeNull();
+    // Its contents agree with the headings only in the front third of the book: below the bar, so "file".
+    expect(db.prepare("SELECT label_source FROM books WHERE id = 'main:14'").pluck().get()).toBe("file");
+    expect(JSON.parse(db.prepare("SELECT label_decision FROM books WHERE id = 'main:14'").pluck().get() as string)).toMatchObject({ source: "file", inferred: { offset: 1 } });
     applyPageLabelPins(db, c.data, root);
     expect(db.prepare("SELECT label_source FROM books WHERE id = 'main:14'").pluck().get()).toBe("file");
     db.close();

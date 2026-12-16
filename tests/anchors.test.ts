@@ -103,8 +103,8 @@ describe("verify", () => {
   });
 
   it("says where page labels come from, and sends none that aren't printed numbers", () => {
-    // A PDF with no page-label metadata, in an index the refresh hasn't given label_source yet.
-    expect(c.db.prepare("SELECT label_source FROM books WHERE id = 'main:1'").pluck().get()).toBeNull();
+    // A PDF with no page-label metadata and no printed numbering found: decided "file" when it was extracted.
+    expect(c.db.prepare("SELECT label_source FROM books WHERE id = 'main:1'").pluck().get()).toBe("file");
     expect(matched({ book: "main:1", text: PASSAGE })).toMatchObject({ page_label: null, locator: null, label_source: "file", anchor: { page_label: null, label_source: "file" } });
     expect(matched({ book: "main:8", text: "reading locations, not pages" })).toMatchObject({ page_label: null, locator: null, label_source: "unpaginated", anchor: { label_source: "unpaginated" } });
   });

@@ -77,6 +77,12 @@ export interface Config {
   coverLookup?: boolean;
   /** Search the Open Textbook Library for books to add, and download them to the Upload page (src/open-books.ts). Off when absent. */
   openBooks?: boolean;
+  /**
+   * Tier 1 of unpaginated detection (src/label-decision.ts): a PDF a converter made (calibre, a browser's
+   * print), with no page-label metadata and no printed numbering found, has no pages to cite. On unless
+   * CORPUS_AUTO_UNPAGINATED is off; absent counts as on.
+   */
+  autoUnpaginated?: boolean;
   host: string;
   port: number;
 }
@@ -173,6 +179,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     public: publicConfig(env),
     coverLookup: !/^(?:off|false|no|0)$/i.test(env.CORPUS_COVER_LOOKUP ?? ""),
     openBooks: !/^(?:off|false|no|0)$/i.test(env.CORPUS_OPEN_BOOKS ?? ""),
+    autoUnpaginated: !/^(?:off|false|no|0)$/i.test(env.CORPUS_AUTO_UNPAGINATED ?? ""),
     host: env.CORPUS_HOST ?? "0.0.0.0",
     port: Number.parseInt(env.CORPUS_PORT ?? "8000", 10),
   };

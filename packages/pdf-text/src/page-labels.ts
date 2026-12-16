@@ -153,7 +153,11 @@ export interface InferOptions {
 export interface PrintedNumbering {
   /** file_page = printed page + offset, for the arabic numbering. */
   offset: number;
-  evidence: { contents_entries: number; contents_entries_checked: number; folios: number; folios_checked: number };
+  evidence: {
+    contents_entries: number; contents_entries_checked: number; folios: number; folios_checked: number;
+    /** How much of the file the agreeing contents entries span, first to last heading: 0 to 1. */
+    contents_span: number;
+  };
   /** The pin that would apply it (pin_page_labels). */
   suggested_pin: { file_page: number; page_label: string };
 }
@@ -214,9 +218,14 @@ export function inferNumbering(
     const against = (contentsChecked - contentsAgree) + (folioOffsets.length - foliosAgree);
     if (enough && contentsAgree + foliosAgree > against && (!fromContents || fromContents.offset === best.offset || contentsAgree * 2 > contentsChecked)) {
       const first = Math.max(1, 1 + best.offset);
+      const headings = arabic.filter((_, n) => entryOffsets[n].includes(best.offset)).map((e) => Number(e.printed_page) + best.offset);
+      const span = headings.length >= 2 && pages.length ? (Math.max(...headings) - Math.min(...headings) + 1) / pages.length : 0;
       numbering = {
         offset: best.offset,
-        evidence: { contents_entries: contentsAgree, contents_entries_checked: contentsChecked, folios: foliosAgree, folios_checked: folioOffsets.length },
+        evidence: {
+          contents_entries: contentsAgree, contents_entries_checked: contentsChecked, folios: foliosAgree, folios_checked: folioOffsets.length,
+          contents_span: Math.round(Math.min(1, span) * 100) / 100,
+        },
         suggested_pin: { file_page: first, page_label: String(first - best.offset) },
       };
     }
@@ -230,6 +239,36 @@ export function inferNumbering(
     return { title: e.title, printed_page: e.printed_page, file_page: filePage !== null && filePage >= 1 && filePage <= pages.length ? filePage : null, found };
   });
   return { numbering, entries };
+}
+
+// --- The bar for citing an inferred numbering ---------------------------------------------------
+
+/**
+ * What an inferred numbering needs before its numbers are cited without a pin (decideLabels): most of the
+ * evidence of one kind agreeing, enough of it, and none of the other kind mostly against it.
+ *
+ *   folios    at least 5 agree (every page, for a PDF of fewer than 5), and most folios checked agree
+ *   contents  at least 3 entries agree, most entries checked agree, the agreeing headings span at least
+ *             half the file (not only its front), and the folios aren't mostly against it
+ *
+ * inferNumbering's own threshold (two folios, or three entries, and more for than against) is lower: below
+ * this bar a numbering is still worth suggesting as a pin, after a person checks a page.
+ */
+export const INFERRED_BAR = { folios: 5, contentsEntries: 3, contentsSpan: 0.5 };
+
+export function meetsInferredBar(n: PrintedNumbering, pageCount: number): { ok: boolean; by?: "folios" | "contents"; reason?: string } {
+  const e = n.evidence;
+  const mostly = (agree: number, checked: number) => agree * 2 > checked;
+  const folioMin = Math.min(INFERRED_BAR.folios, Math.max(1, pageCount));
+  if (e.folios >= folioMin && mostly(e.folios, e.folios_checked)) return { ok: true, by: "folios" };
+  const foliosAgainst = e.folios_checked >= 3 && !mostly(e.folios, e.folios_checked);
+  if (e.contents_entries >= INFERRED_BAR.contentsEntries && mostly(e.contents_entries, e.contents_entries_checked) && e.contents_span >= INFERRED_BAR.contentsSpan && !foliosAgainst) {
+    return { ok: true, by: "contents" };
+  }
+  const why: string[] = [];
+  if (e.folios_checked) why.push(`${e.folios} of ${e.folios_checked} folios agree`);
+  if (e.contents_entries_checked) why.push(`${e.contents_entries} of ${e.contents_entries_checked} contents entries agree, spanning ${Math.round(e.contents_span * 100)}% of the file`);
+  return { ok: false, reason: `too little agreement to cite without a pin: ${why.join("; ") || "no evidence"}` };
 }
 
 // --- Pinned page labels --------------------------------------------------------------------------
@@ -400,7 +439,10 @@ export interface LabelDecision {
   /** Each page's label: printed numbers for a printed source, file positions for "file", null for "unpaginated". */
   labels: (string | null)[];
   source: LabelSource;
-  /** The numbering inferred from the contents and folios, with its evidence and the pin that would apply it. */
+  /**
+   * The numbering inferred from the contents and folios, with its evidence and the pin that would apply it;
+   * cited (source "inferred") only when it meets INFERRED_BAR, else offered as a pin to check.
+   */
   inferred: PrintedNumbering | null;
   /** The reference manager's page range, as given. */
   zotero_pages: string | null;
@@ -430,7 +472,7 @@ const firstPrinted = (n: PrintedNumbering) => 1 - n.offset;
 
 /**
  * Each page's label and where they come from, in one order for every service:
- * pinned (ranges, or unpaginated) → pdf → inferred → zotero_pages → unpaginated (tier 1, when switched on)
+ * pinned (ranges, or unpaginated) → pdf → inferred (meeting INFERRED_BAR) → zotero_pages → unpaginated (tier 1, when switched on)
  * → file (with unpaginated_hint for tier 2, and for tier 1 while it's off). A reflowable document is
  * unpaginated. When the inferred numbering and the reference manager's range disagree, the folios win
  * (they are on the file being cited) and the disagreement is noted.
@@ -452,7 +494,11 @@ export function decideLabels(pages: LabelPage[], options: DecideLabelsOptions = 
   if (!positionsOnly(pages)) return { ...base, labels: pages.map((p) => p.label), source: "pdf" };
 
   const range = zoteroRange(zoteroPages);
-  if (inferred) {
+  const bar = inferred ? meetsInferredBar(inferred, count) : null;
+  if (inferred && !bar!.ok) {
+    notes.push(`The contents and folios suggest a printed numbering (file_page ${inferred.suggested_pin.file_page} = "${inferred.suggested_pin.page_label}"), but with ${bar!.reason!.replace(/^too little agreement to cite without a pin: /, "")}, it isn't cited without a pin. Check a page with render_page and pin it if it's right.`);
+  }
+  if (inferred && bar!.ok) {
     const labels = pinnedLabels([inferred.suggested_pin], count);
     if (range && firstPrinted(inferred) !== range.first) {
       notes.push(`The folios number file page 1 as ${firstPrinted(inferred)}, but Zotero records pages ${zoteroPages}: the file may be another version (a preprint, a manuscript, a reprint or translation) than the one the record describes. The folios were used. Check with render_page before citing the record with these pages.`);

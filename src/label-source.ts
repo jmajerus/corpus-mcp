@@ -9,11 +9,11 @@ import type { BookRow } from "./tools.js";
  *
  *   pinned        a printed numbering someone checked (pin_page_labels)
  *   pdf           the PDF's own page-label metadata
- *   inferred      read from the contents and folios (not decided here yet: labels-dry-run reports what would be)
+ *   inferred      read from the contents and folios, well enough to cite (src/label-decision.ts)
  *   zotero_pages  Zotero's page range (papers-mcp only)
- *   file          the PDF has no labels, so its stored labels are file positions
- *   unpaginated   no printed pages to cite: an EPUB or MOBI, or a PDF pinned unpaginated: true (a converter's PDF,
- *                 when the refresh adopts pdf-text's decideLabels with tier 1 on: not yet)
+ *   file          no printed numbering known, so its stored labels are file positions
+ *   unpaginated   no printed pages to cite: an EPUB or MOBI, a PDF pinned unpaginated: true, or a PDF a converter
+ *                 made (tier 1 of src/label-decision.ts)
  *
  * pages.label keeps the file positions for a "file" PDF, so read_book, search, and the Reader can name a
  * page by them; only what goes to quote-mcp and cite_passage's locator drops them (labelToSend), so a

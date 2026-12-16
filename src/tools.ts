@@ -55,6 +55,8 @@ export interface BookRow {
   extractor_version?: number | null;
   /** Where its page labels come from (src/label-source.ts), written by the refresh; absent in an index from before the column. */
   label_source?: string | null;
+  /** JSON StoredDecision (src/label-decision.ts). */
+  label_decision?: string | null;
 }
 
 interface PageRow { page_index: number; label: string | null; section_path: string | null; text: string }

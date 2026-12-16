@@ -75,29 +75,49 @@ through holdings-mcp, which keeps former keys; corpus-mcp doesn't.
 
 ## Printed pages
 
-A PDF's `page_label` is the number printed on the page, from the PDF's page-label
-metadata. A PDF without that metadata (common for scans and downloads) gets its
-file positions instead, which are wrong whenever the printed numbering doesn't
-start on the first page. *Zero Spaces* (`main:14`) prints one lower all the way
-through, behind a ResearchGate cover sheet.
+A PDF's `page_label` is the number printed on the page. A PDF's own page-label
+metadata gives it; many PDFs (scans, downloads, conversions) have none, and their
+file positions are wrong whenever the printed numbering doesn't start on the first
+page. *Zero Spaces* (`main:14`) prints one lower all the way through, behind a
+ResearchGate cover sheet.
 
 Every book has a label source ([src/label-source.ts](../src/label-source.ts)), the
-same enum as papers-mcp's: `pdf` (the PDF's own labels), `file` (no labels, so the
-stored ones are file positions), `pinned`, or `unpaginated` (an EPUB or MOBI, or a
-PDF pinned `unpaginated: true`); `inferred` and `zotero_pages` are papers-mcp's for
-now. Only `pdf` and `pinned` labels are printed page numbers: for `file` and
-`unpaginated`, `/api/verify`, its `anchor`, every anchor in `/api/anchors/changes`,
-and `cite_passage` send `page_label: null` and no locator, with `label_source`, so a
-file position is never cited as a page. `read_book`, `search_corpus`, and the Reader
-still show the stored labels. The refresh writes it to `books.label_source`.
+same enum as papers-mcp's: `pdf` (the PDF's own labels), `inferred` (the printed
+numbering read from the book's contents and page numbers), `pinned`, `file` (none
+known, so the stored labels are file positions), or `unpaginated` (an EPUB or MOBI,
+a PDF pinned `unpaginated: true`, or a PDF a converter made); `zotero_pages` is
+papers-mcp's. Only `pdf`, `inferred`, and `pinned` labels are printed page numbers:
+for `file` and `unpaginated`, `/api/verify`, its `anchor`, every anchor in
+`/api/anchors/changes`, and `cite_passage` send `page_label: null` and no locator,
+with `label_source`, so a file position is never cited as a page. `read_book`,
+`search_corpus`, and the Reader still show the stored labels.
 
-`get_book_outline` says which it is in `page_labels.source`, and, for a pin,
-`page_labels.pin.state`: `applied`, `pending` (applied by the next refresh), or
-`for_other_file` (pinned against a file since replaced, so not applied). For a
-PDF it also infers the printed numbering from two kinds of evidence: where the
-printed contents' headings start (an entry printed at 15 whose heading starts on
-file page 16 says +1), and folios the text kept. `page_labels.inferred` gives the
-offset, the evidence, and the `suggested_pin`.
+A PDF's source is decided when it is extracted
+([src/label-decision.ts](../src/label-decision.ts), pdf-text's `decideLabels`),
+reading its running heads and folios, which the stored text leaves out:
+
+- its own labels, unless they are only 1, 2, 3…;
+- else the numbering its contents and folios agree on, when the evidence is strong
+  enough to cite without a check (pdf-text's `INFERRED_BAR`): at least 5 agreeing
+  folios and most of those checked, or most contents entries, spanning at least
+  half the book, with the folios not mostly against them;
+- else `unpaginated`, when a converter made it (calibre, ebook-convert, wkhtmltopdf,
+  a browser's print; tier 1, on unless `CORPUS_AUTO_UNPAGINATED=off`) and no
+  printed numbering is found;
+- else `file`, with `page_labels.unpaginated_hint` when a program that makes both
+  kinds made it (Pandoc, Prince, WeasyPrint, Ghostscript, LibreOffice) or it names
+  none.
+
+A pin goes over the decision. `books.label_decision` keeps what it found, and
+`get_book_outline` reports it in `page_labels`: `source`; for a pin,
+`pin.state` (`applied`, `pending`: applied by the next refresh, or
+`for_other_file`: pinned against a file since replaced, so not applied); the
+converter in `detected`; and `inferred`, the offset, the evidence (contents
+entries, folios, and how much of the book the agreeing contents span), and the
+`suggested_pin`. For a `file` PDF whose numbering falls short of the bar,
+`inferred` is the pin to check with `render_page`. For a PDF indexed before the
+decision and not yet backfilled, `inferred` is read from the stored text alone,
+without the running heads and folios.
 
 `pin_page_labels` records the numbering: a file page and the number printed on
 it, counting on from there in arabic or roman as given, or several `ranges` for
@@ -109,8 +129,8 @@ labels, each a `reanchored` change quote-mcp follows. Verify and `cite_passage`
 apply a pin at once, before the refresh. `unpaginated: true` (not with a numbering
 or `clear`; refused for EPUB and MOBI) says the PDF prints no page numbers: the
 refresh takes every label away, and quotes from it are cited by chapter.
-`clear: true` goes back to the PDF's own labels at the next refresh; until then no
-labels are sent for the book.
+`clear: true` decides the book's labels again at the next refresh, as if it had
+never been pinned; until then no labels are sent for the book.
 
 `text_quality` reports words whose letters the text lost to ligature glyphs ("Te"
 for "The", "afer" for "after", "dierent" for "different"), and characters with no

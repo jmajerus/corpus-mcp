@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS books (
   extractor_version INTEGER,
   reflowable INTEGER,
   page_count INTEGER,
-  label_source TEXT,                 -- where page labels come from: pdf, file, pinned, unpaginated (src/label-source.ts); null until the refresh decides
+  label_source TEXT,                 -- where page labels come from: pinned, pdf, inferred, file, unpaginated (src/label-source.ts); null until decided
+  label_decision TEXT,               -- JSON StoredDecision: what the label decision found for a PDF (src/label-decision.ts); null until decided
   pdf_producer TEXT,                 -- a PDF's document info Producer, '' when it has none; null until read (src/pdf-makers.ts)
   pdf_creator TEXT,                  -- its Creator, likewise
   status TEXT NOT NULL,              -- indexed | no_file | failed
@@ -159,6 +160,7 @@ const ADDED_BOOK_COLUMNS: Record<string, string> = {
   title_page_version: "INTEGER",
   added: "TEXT",
   label_source: "TEXT",
+  label_decision: "TEXT",
   pdf_producer: "TEXT",
   pdf_creator: "TEXT",
 };

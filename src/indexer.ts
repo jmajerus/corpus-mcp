@@ -12,6 +12,7 @@ import { TITLE_PAGE_SCAN_VERSION, scanTitlePage } from "./titlepage.js";
 import type { Config } from "./config.js";
 import { type DB, setMeta } from "./db.js";
 import { type BookFormat, EXTRACTOR_VERSION, FORMAT_PREFERENCE, extractBook, sectionPaths } from "./extract.js";
+import { decidePdfLabels, storedDecision } from "./label-decision.js";
 import { PANDOC_ADAPTER_VERSION, PANDOC_EXTRACTOR_VERSION } from "./pandoc.js";
 import { metadataPages, PANDOC_METADATA_WINDOW_VERSION } from "./metadata-window.js";
 
@@ -153,12 +154,15 @@ export function scanLibraries(config: Config, db: DB, {
           if (adapter !== String(PANDOC_ADAPTER_VERSION)) throw new Error("Pandoc adapter changed; stage re-extraction before refreshing this book.");
         }
         const sections = sectionPaths(book.outline, book.pages.length);
+        // A PDF's labels are decided now, from its pages with their margins (src/label-decision.ts); pins go over them later in the refresh.
+        const decision = choice.format === "pdf" ? decidePdfLabels(book.pages, book.metadata, config.autoUnpaginated !== false) : null;
         db.transaction(() => {
           clearContent(db, id);
           writeBook(db, config.citekeyPreset, id, library, relFolder, metadata, {
             ...file, sha256: hash, status: "indexed", reflowable: book.reflowable ? 1 : 0, page_count: book.pages.length, extractor_version: extractorVersion,
             // What made the PDF, for unpaginated detection (src/pdf-makers.ts): '' when it names nothing.
             ...(book.metadata ? { pdf_producer: book.metadata.producer ?? "", pdf_creator: book.metadata.creator ?? "" } : {}),
+            ...(decision ? { label_source: decision.source, label_decision: JSON.stringify(storedDecision(decision)) } : {}),
           });
           if (pandocEpub) db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)")
             .run(`pandoc_auxiliary_covers:${id}`, JSON.stringify(book.auxiliaryCovers ?? []));
@@ -171,7 +175,7 @@ export function scanLibraries(config: Config, db: DB, {
           );
           const insertPassage = db.prepare("INSERT INTO passages (book_id, page_index, ord, text) VALUES (?, ?, ?, ?)");
           for (const page of book.pages) {
-            insertPage.run(id, page.index, page.label, sections[page.index], page.paragraphs.join("\n\n"), page.separatorBefore ?? null);
+            insertPage.run(id, page.index, decision ? decision.labels[page.index] ?? null : page.label, sections[page.index], page.paragraphs.join("\n\n"), page.separatorBefore ?? null);
             chunkPage(page.paragraphs).forEach((text, ord) => insertPassage.run(id, page.index, ord, text));
           }
         })();
@@ -348,7 +352,7 @@ function writeBook(db: DB, preset: PresetName, id: string, library: string, fold
     id, library, folder, ...metadataColumns(m, preset),
     format: null, file_path: null, file_size: null, file_mtime: null, sha256: null,
     // label_source is decided again by the refresh (src/label-source.ts) for the new file's labels.
-    extractor_version: EXTRACTOR_VERSION, reflowable: null, page_count: null, error: null, label_source: null, pdf_producer: null, pdf_creator: null,
+    extractor_version: EXTRACTOR_VERSION, reflowable: null, page_count: null, error: null, label_source: null, label_decision: null, pdf_producer: null, pdf_creator: null,
     printed_isbns: null, printed_isbns_version: null, printed_years: null, printed_years_version: null, printed_year: null, title_page: null, title_page_version: null, paper_ids: null, paper_ids_version: null, text_chars: null,
     indexed_at: new Date().toISOString(), ...fields,
   };
