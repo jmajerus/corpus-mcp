@@ -1,4 +1,4 @@
-import { type LabelRange, pinnedLabels } from "@jmajerus/pdf-text";
+import { type LabelRange, type LabelSource, PRINTED_SOURCES, pinnedLabels } from "@jmajerus/pdf-text";
 import { type DataStore, resolveUuid } from "./data.js";
 import type { DB } from "./db.js";
 import type { BookRow } from "./tools.js";
@@ -9,25 +9,19 @@ import type { BookRow } from "./tools.js";
  *
  *   pinned        a printed numbering someone checked (pin_page_labels)
  *   pdf           the PDF's own page-label metadata
- *   inferred      read from the contents and folios (not decided here yet; papers-mcp has it)
+ *   inferred      read from the contents and folios (not decided here yet: labels-dry-run reports what would be)
  *   zotero_pages  Zotero's page range (papers-mcp only)
  *   file          the PDF has no labels, so its stored labels are file positions
- *   unpaginated   no printed pages to cite: an EPUB or MOBI, or a PDF pinned unpaginated: true
+ *   unpaginated   no printed pages to cite: an EPUB or MOBI, or a PDF pinned unpaginated: true (a converter's PDF,
+ *                 when the refresh adopts pdf-text's decideLabels with tier 1 on: not yet)
  *
  * pages.label keeps the file positions for a "file" PDF, so read_book, search, and the Reader can name a
  * page by them; only what goes to quote-mcp and cite_passage's locator drops them (labelToSend), so a
  * file position is never cited as a printed page.
  */
-export type LabelSource = "pinned" | "pdf" | "inferred" | "zotero_pages" | "file" | "unpaginated";
-
-/** Sources whose labels are printed page numbers, which a citation can give as "p. N". */
-export const PRINTED_SOURCES: readonly LabelSource[] = ["pinned", "pdf", "inferred", "zotero_pages"];
+export { type LabelSource, PRINTED_SOURCES, labelToSend } from "@jmajerus/pdf-text";
 
 const SOURCES: readonly string[] = [...PRINTED_SOURCES, "file", "unpaginated"];
-
-/** The page label to send for a page with this label: null unless the source is printed numbering. */
-export const labelToSend = (label: string | null, source: LabelSource): string | null =>
-  PRINTED_SOURCES.includes(source) ? label : null;
 
 /**
  * A pin (data.db page_label_pins): a printed numbering (ranges), or that the PDF has none (unpaginated).

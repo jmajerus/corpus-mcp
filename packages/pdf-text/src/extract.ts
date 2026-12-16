@@ -51,7 +51,12 @@ export interface ExtractedDocument {
   reflowable: boolean;
   outline: OutlineEntry[];
   pages: ExtractedPage[];
+  /** The PDF's Producer and Creator (PDF only): what made the file, which detectUnpaginated reads. */
+  metadata?: PdfMetadata;
 }
+
+/** What a PDF's document info says made it: Producer (the PDF writer) and Creator (the program it came from); null when absent or blank. */
+export interface PdfMetadata { producer: string | null; creator: string | null }
 
 export interface ExtractOptions {
   /** Keep the running heads and folios each PDF page leaves out, as `margins`. */
@@ -79,7 +84,29 @@ export function extractDocument(data: Uint8Array, format: DocumentFormat, option
   const reflowable = isReflowable(format);
   const doc = openDocument(data, format);
   try {
-    return { reflowable, outline: flattenOutline(doc), pages: extractPages(doc, reflowable, options) };
+    return {
+      reflowable, outline: flattenOutline(doc), pages: extractPages(doc, reflowable, options),
+      ...(reflowable ? {} : { metadata: pdfMetadata(doc) }),
+    };
+  } finally {
+    doc.destroy();
+  }
+}
+
+/**
+ * A PDF's Producer and Creator from its open document. Reading them loads no page, so a caller with a
+ * stored text can read them from the file alone (readPdfMetadata).
+ */
+export function pdfMetadata(doc: mupdf.Document): PdfMetadata {
+  const field = (key: string) => doc.getMetaData(key)?.replace(/\s+/g, " ").trim() || null;
+  return { producer: field("info:Producer"), creator: field("info:Creator") };
+}
+
+/** A PDF's Producer and Creator, read from its bytes. */
+export function readPdfMetadata(data: Uint8Array): PdfMetadata {
+  const doc = mupdf.Document.openDocument(data, "document.pdf");
+  try {
+    return pdfMetadata(doc);
   } finally {
     doc.destroy();
   }

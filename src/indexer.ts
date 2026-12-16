@@ -157,6 +157,8 @@ export function scanLibraries(config: Config, db: DB, {
           clearContent(db, id);
           writeBook(db, config.citekeyPreset, id, library, relFolder, metadata, {
             ...file, sha256: hash, status: "indexed", reflowable: book.reflowable ? 1 : 0, page_count: book.pages.length, extractor_version: extractorVersion,
+            // What made the PDF, for unpaginated detection (src/pdf-makers.ts): '' when it names nothing.
+            ...(book.metadata ? { pdf_producer: book.metadata.producer ?? "", pdf_creator: book.metadata.creator ?? "" } : {}),
           });
           if (pandocEpub) db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)")
             .run(`pandoc_auxiliary_covers:${id}`, JSON.stringify(book.auxiliaryCovers ?? []));
@@ -346,7 +348,7 @@ function writeBook(db: DB, preset: PresetName, id: string, library: string, fold
     id, library, folder, ...metadataColumns(m, preset),
     format: null, file_path: null, file_size: null, file_mtime: null, sha256: null,
     // label_source is decided again by the refresh (src/label-source.ts) for the new file's labels.
-    extractor_version: EXTRACTOR_VERSION, reflowable: null, page_count: null, error: null, label_source: null,
+    extractor_version: EXTRACTOR_VERSION, reflowable: null, page_count: null, error: null, label_source: null, pdf_producer: null, pdf_creator: null,
     printed_isbns: null, printed_isbns_version: null, printed_years: null, printed_years_version: null, printed_year: null, title_page: null, title_page_version: null, paper_ids: null, paper_ids_version: null, text_chars: null,
     indexed_at: new Date().toISOString(), ...fields,
   };
