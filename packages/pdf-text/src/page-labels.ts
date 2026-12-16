@@ -284,3 +284,201 @@ export function pinnedLabels(ranges: LabelRange[], pageCount: number): (string |
   });
   return labels;
 }
+
+// --- Where a PDF's labels come from --------------------------------------------------------------
+
+/**
+ * Where a document's page labels come from, the same in every service that cites pages (quote-mcp
+ * docs/dev-briefs/unpaginated-locators.md §3):
+ *
+ *   pinned        a printed numbering someone checked, or a pin that the PDF has none (then unpaginated)
+ *   pdf           the PDF's own page labels, unless they are only 1, 2, 3… (which say nothing)
+ *   inferred      the printed numbering read from the contents and folios (inferNumbering)
+ *   zotero_pages  a reference manager's page range, when it spans exactly the file's pages (papers)
+ *   file          the file positions, when nothing better is known: not printed numbers, never cited as pages
+ *   unpaginated   no printed pages to cite: an EPUB or MOBI, a PDF pinned so, or (Tier 1, when switched
+ *                 on) a PDF a converter made from one
+ */
+export type LabelSource = "pinned" | "pdf" | "inferred" | "zotero_pages" | "file" | "unpaginated";
+
+/** Sources whose labels are printed page numbers, which a citation can give as "p. N". */
+export const PRINTED_SOURCES: readonly LabelSource[] = ["pinned", "pdf", "inferred", "zotero_pages"];
+
+/** The page label to give a citation for a page with this label: null unless the source is printed numbering. */
+export const labelToSend = (label: string | null, source: string | null): string | null =>
+  source !== null && (PRINTED_SOURCES as readonly string[]).includes(source) ? label : null;
+
+/** A pin: a checked printed numbering, or that the PDF has no printed pages to cite. */
+export type LabelPin = LabelRange[] | "unpaginated";
+
+/** Whether a PDF's own labels are only its file positions (1, 2, 3…) or absent: it has no page-label metadata worth the name. */
+export function positionsOnly(pages: Pick<LabelPage, "label">[]): boolean {
+  return pages.every((p, i) => p.label === null || p.label === String(i + 1));
+}
+
+/** What a PDF's document info says made it (ExtractedDocument.metadata, readPdfMetadata). */
+export interface ProducerInfo { producer: string | null; creator: string | null }
+
+/**
+ * Programs that make a PDF by laying out a reflowable text (an e-book, a web page) on pages of their own:
+ * its page numbers, if it prints any, are the converter's, not an edition's. Looked for in Producer and
+ * Creator both, since wkhtmltopdf and older calibre name themselves only in Creator, over a Producer of "Qt".
+ * The more particular name first: HeadlessChrome before Chrome.
+ */
+const CONVERTERS: { name: string; pattern: RegExp }[] = [
+  { name: "calibre", pattern: /\bcalibre\b/i },
+  { name: "ebook-convert", pattern: /\bebook-convert\b/i },
+  { name: "wkhtmltopdf", pattern: /\bwkhtmltopdf\b/i },
+  { name: "HeadlessChrome", pattern: /\bHeadlessChrome\b/i },
+  { name: "Chromium", pattern: /\bChromium\b/i },
+  { name: "Chrome", pattern: /\bChrome\b/i },
+  // Chrome's PDF writer; also Google Docs' export and Android's print, which have no printed edition either.
+  { name: "Skia/PDF", pattern: /\bSkia\/PDF\b/i },
+];
+
+/** Programs that make PDFs of both kinds, typeset books and converted texts, so they say nothing either way. */
+const AMBIGUOUS: { name: string; pattern: RegExp }[] = [
+  { name: "Pandoc", pattern: /\bpandoc\b/i },
+  { name: "WeasyPrint", pattern: /\bWeasyPrint\b/i },
+  { name: "Prince", pattern: /\bPrince\b/i },
+  { name: "Ghostscript", pattern: /\bGhostscript\b/i },
+  { name: "LibreOffice", pattern: /\b(?:LibreOffice|OpenOffice)\b/i },
+];
+
+/**
+ * What a PDF's Producer and Creator say about whether it has an edition's printed pages:
+ *   converter  made by a reflowing converter (CONVERTERS): name is which
+ *   ambiguous  made by a program that makes both kinds (AMBIGUOUS), or the PDF names no maker (name null)
+ *   other      anything else: a typesetter, a scanner, a word processor; no sign either way
+ */
+export function classifyProducer(info: ProducerInfo): { kind: "converter" | "ambiguous" | "other"; name: string | null } {
+  const fields = [info.producer, info.creator].filter((f): f is string => !!f?.trim());
+  const match = (list: typeof CONVERTERS) => list.find((c) => fields.some((f) => c.pattern.test(f)))?.name;
+  const converter = match(CONVERTERS);
+  if (converter) return { kind: "converter", name: converter };
+  if (!fields.length) return { kind: "ambiguous", name: null };
+  const ambiguous = match(AMBIGUOUS);
+  return ambiguous ? { kind: "ambiguous", name: ambiguous } : { kind: "other", name: null };
+}
+
+/**
+ * Whether a PDF looks like one with no printed pages to cite. Both tiers need a PDF with no page-label
+ * metadata (positionsOnly) whose contents and folios give no numbering (numbering null):
+ *   tier 1  and a converter made it (classifyProducer): unpaginated, when the caller switches it on
+ *   tier 2  and its maker is ambiguous or unnamed: a hint to check one page, the source stays "file"
+ * Null otherwise, and when the maker isn't known (info undefined: the caller didn't read it).
+ */
+export function detectUnpaginated(
+  pages: Pick<LabelPage, "label">[], numbering: PrintedNumbering | null, info: ProducerInfo | undefined,
+): { tier: 1 | 2; producer: string | null } | null {
+  if (!info || numbering || !positionsOnly(pages)) return null;
+  const made = classifyProducer(info);
+  if (made.kind === "converter") return { tier: 1, producer: made.name };
+  if (made.kind === "ambiguous") return { tier: 2, producer: made.name };
+  return null;
+}
+
+export interface DecideLabelsOptions {
+  /** A pin that holds for this file (the caller checks it was made on this file). It wins over everything. */
+  pin?: LabelPin | null;
+  /** The document is reflowable (EPUB, MOBI): unpaginated, whatever else is given. */
+  reflowable?: boolean;
+  /** The PDF's Producer and Creator; without them neither tier of unpaginated detection applies. */
+  metadata?: ProducerInfo;
+  /** A reference manager's page range for the item, like "347-372" (papers). */
+  zoteroPages?: string | null;
+  /** inferNumbering's offsets: a book's by default; papers pass { min: -9999, max: 40 }. */
+  offsets?: InferOptions["offsets"];
+  /**
+   * Tier 1 of unpaginated detection: mark a converter's PDF with no numbering "unpaginated". Off by
+   * default: then such a PDF stays "file", with unpaginated_hint.
+   */
+  autoUnpaginated?: boolean;
+}
+
+export interface LabelDecision {
+  /** Each page's label: printed numbers for a printed source, file positions for "file", null for "unpaginated". */
+  labels: (string | null)[];
+  source: LabelSource;
+  /** The numbering inferred from the contents and folios, with its evidence and the pin that would apply it. */
+  inferred: PrintedNumbering | null;
+  /** The reference manager's page range, as given. */
+  zotero_pages: string | null;
+  /**
+   * Unpaginated detection, whatever was decided: tier 1 (a converter's PDF) or 2 (an ambiguous maker's),
+   * with the maker matched. Null when neither applies.
+   */
+  detected: { tier: 1 | 2; producer: string | null } | null;
+  /** The source is "file" and the PDF may print no page numbers at all: check a page before pinning either way. */
+  unpaginated_hint: boolean;
+  notes: string[];
+}
+
+/** First and last page of a range like "347-372", "347–72", or "e1234"; null when it isn't one. */
+export function zoteroRange(pages: string | null | undefined): { first: number; last: number | null } | null {
+  const m = /^\s*(\d+)\s*(?:[-–—]\s*(\d+))?\s*$/.exec(pages ?? "");
+  if (!m) return null;
+  const first = Number(m[1]);
+  let last = m[2] ? Number(m[2]) : null;
+  // "347–72" abbreviates 372.
+  if (last !== null && last < first && m[2].length < m[1].length) last = Number(m[1].slice(0, m[1].length - m[2].length) + m[2]);
+  return { first, last: last !== null && last >= first ? last : null };
+}
+
+/** What the inferred numbering prints on file page 1 (file_page = printed + offset). */
+const firstPrinted = (n: PrintedNumbering) => 1 - n.offset;
+
+/**
+ * Each page's label and where they come from, in one order for every service:
+ * pinned (ranges, or unpaginated) → pdf → inferred → zotero_pages → unpaginated (tier 1, when switched on)
+ * → file (with unpaginated_hint for tier 2, and for tier 1 while it's off). A reflowable document is
+ * unpaginated. When the inferred numbering and the reference manager's range disagree, the folios win
+ * (they are on the file being cited) and the disagreement is noted.
+ */
+export function decideLabels(pages: LabelPage[], options: DecideLabelsOptions = {}): LabelDecision {
+  const count = pages.length;
+  const notes: string[] = [];
+  const zoteroPages = options.zoteroPages ?? null;
+  if (options.reflowable) {
+    return { labels: pages.map(() => null), source: "unpaginated", inferred: null, zotero_pages: zoteroPages, detected: null, unpaginated_hint: false, notes };
+  }
+  const { numbering: inferred } = inferNumbering(pages, undefined, options.offsets ? { offsets: options.offsets } : {});
+  const detected = detectUnpaginated(pages, inferred, options.metadata);
+  const base = { inferred, zotero_pages: zoteroPages, detected, unpaginated_hint: false, notes };
+  const { pin } = options;
+  if (pin === "unpaginated") return { ...base, labels: pages.map(() => null), source: "unpaginated" };
+  if (pin?.length) return { ...base, labels: pinnedLabels(pin, count), source: "pinned" };
+
+  if (!positionsOnly(pages)) return { ...base, labels: pages.map((p) => p.label), source: "pdf" };
+
+  const range = zoteroRange(zoteroPages);
+  if (inferred) {
+    const labels = pinnedLabels([inferred.suggested_pin], count);
+    if (range && firstPrinted(inferred) !== range.first) {
+      notes.push(`The folios number file page 1 as ${firstPrinted(inferred)}, but Zotero records pages ${zoteroPages}: the file may be another version (a preprint, a manuscript, a reprint or translation) than the one the record describes. The folios were used. Check with render_page before citing the record with these pages.`);
+    } else if (range?.last != null) {
+      // Pages after the article's last page are a vendor's or archive's additions (a copyright notice), not the article.
+      const last = range.last;
+      const extra = labels.filter((l) => l !== null && Number(l) > last).length;
+      if (extra) {
+        notes.push(`${extra} page(s) after page ${last}, where Zotero says the article ends, have no label: they aren't part of the article as printed.`);
+        return { ...base, labels: labels.map((l) => (l !== null && Number(l) > last ? null : l)), source: "inferred" };
+      }
+    }
+    return { ...base, labels, source: "inferred" };
+  }
+  if (range && range.last !== null && range.last - range.first + 1 === count) {
+    return { ...base, labels: pinnedLabels([{ file_page: 1, page_label: String(range.first) }], count), source: "zotero_pages" };
+  }
+  if (detected?.tier === 1 && options.autoUnpaginated) {
+    notes.push(`Made by ${detected.producer}, a converter, with no page-label metadata and no printed page numbers found: it has no printed pages to cite, so quotes from it are cited by chapter or section. If it does print an edition's page numbers, pin them.`);
+    return { ...base, labels: pages.map(() => null), source: "unpaginated" };
+  }
+  if (range && range.first !== 1) {
+    notes.push(`Zotero records pages ${zoteroPages}, but the file has ${count} pages and no folios to place them, so page_label is the file position. Check with render_page and pin the numbering.`);
+  }
+  if (detected) {
+    notes.push(`This PDF may print no page numbers at all: ${detected.producer ? `${detected.producer} made it` : "it doesn't say what made it"}, and no printed numbering was found. Check a page with render_page: pin its printed number if it has one, or pin it unpaginated if it has none.`);
+  }
+  return { ...base, labels: pages.map((_, i) => String(i + 1)), source: "file", unpaginated_hint: !!detected };
+}

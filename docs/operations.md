@@ -147,6 +147,30 @@ each scan makes when it finds anchors again or orphans them. Verify, its anchor,
 or `label_source` on an unchanged file is a `reanchored` change. The feed's `log`
 id changes only when the numbering starts over.
 
+Each refresh also records what made each PDF (`books.pdf_producer` and
+`pdf_creator`, from the PDF's document info; `''` when it names none), for PDFs
+indexed before the index kept them: up to a minute's worth of files per refresh
+until all are read ([src/pdf-makers.ts](../src/pdf-makers.ts)). A newly extracted
+PDF gets them from its extraction. Nothing reads them yet.
+
+`corpus-mcp labels-dry-run` reports what pdf-text's shared label decision would
+change for the `file` PDFs if the refresh adopted it (Phase 3 of the brief), and
+changes nothing: which PDFs a converter made and would be marked `unpaginated`
+(tier 1), grouped by converter and maker; which would get an `inferred`
+numbering, at offset 0 (the labels stay) or not (every label moves); and the
+quotes saved on each, which quote-mcp relabels when a book's `label_source`
+changes. It opens both databases read-only and reads every `file` PDF again,
+with its running heads and folios, so run it gently on the server, as the
+service user:
+
+```bash
+cd /opt/corpus-mcp/current && set -a && . /etc/corpus-mcp/env && set +a
+runuser -u corpus -- nice -n 19 ionice -c3 node dist/cli.js labels-dry-run --yield-to corpus-refresh.service > /tmp/labels-dry-run.txt
+```
+
+`--yield-to` waits between books while the refresh runs; `--json` gives the
+whole report, `--book <id>` and `--limit <n>` a part of it.
+
 ## Calibre jobs
 
 Calibre changes always run as preview, then apply (see

@@ -9,11 +9,17 @@ import { scanLibraries } from "./indexer.js";
 import { reanchorAnchors } from "./anchors.js";
 import { reanchorQuotes } from "./quotes.js";
 import { applyPageLabelPins } from "./printed-pages.js";
+import { fillPdfMakers } from "./pdf-makers.js";
 
 const USAGE = `Usage:
   corpus-mcp index [--force]   Scan the libraries and update the index
   corpus-mcp serve [--stdio]   Serve MCP over Streamable HTTP (default) or stdio
   corpus-mcp backup            Copy data.db (pinned citekeys) to the backup directory
+  corpus-mcp labels-dry-run [--json] [--limit <n>] [--book <id>]... [--yield-to <systemd unit>]
+                               Report what the shared page-label decision would change (unpaginated
+                               detection, inferred numbering) for the "file" PDFs, changing nothing: opens
+                               both databases read-only and reads each PDF again; --yield-to waits between
+                               books while that unit (corpus-refresh.service) is running
   corpus-mcp publish [--sql <file>] [--status]
                                Rebuild the public catalogue snapshot (CORPUS_PUBLIC=catalogue) and ship
                                what changed to its replica in D1, as the server's drain does every 15 s;
@@ -36,6 +42,9 @@ async function main(argv: string[]): Promise<void> {
       // Changes the scan sees in Calibre go to the change log, unless an admin job already logged them.
       const record = (changes: Parameters<typeof notYetLogged>[1]) => recordChanges(data, notYetLogged(data, changes));
       const summary = scanLibraries(config, db, { force: flags.includes("--force"), log: (m) => console.error(m), record });
+      // What made each PDF indexed before the index kept it, a minute's worth per refresh (src/pdf-makers.ts).
+      const makers = fillPdfMakers(db, config.booksRoot);
+      if (makers.read || makers.failed) console.error(`pdf makers: ${makers.read} read, ${makers.failed} unreadable, ${makers.left} left for the next refresh`);
       // Pinned page numberings (pin_page_labels) into the index, and quote-mcp's anchors on those books; then
       // books.label_source for every book that doesn't have it yet (src/label-source.ts).
       const labels = applyPageLabelPins(db, data, config.booksRoot);
@@ -55,6 +64,38 @@ async function main(argv: string[]): Promise<void> {
       // A book that fails extraction is recorded and reported by corpus_status; only an
       // unreadable library catalogue fails the run.
       if (summary.unreadableLibraries.length > 0) process.exitCode = 2;
+      break;
+    }
+    case "labels-dry-run": {
+      const { formatDryRun, labelDryRun } = await import("./label-dry-run.js");
+      const { execFileSync } = await import("node:child_process");
+      const value = (flag: string) => flags.flatMap((f, i) => (f === flag && flags[i + 1] ? [flags[i + 1]] : []));
+      const unit = value("--yield-to")[0];
+      // A oneshot unit (the refresh) is "activating" while it runs; is-active succeeds only for "active".
+      const active = () => {
+        try {
+          return ["active", "activating", "deactivating", "reloading"].includes(execFileSync("systemctl", ["show", "-p", "ActiveState", "--value", unit], { encoding: "utf8" }).trim());
+        } catch {
+          return false;
+        }
+      };
+      // Read-only, both: the dry run writes nothing. The index's schema isn't checked, so it runs against an index older than this code.
+      const index = new Database(config.dbPath, { readonly: true, fileMustExist: true });
+      const data = new Database(config.dataDbPath, { readonly: true, fileMustExist: true });
+      const report = await labelDryRun(index, data, {
+        booksRoot: config.booksRoot,
+        bookIds: value("--book").length ? value("--book") : undefined,
+        limit: value("--limit")[0] ? Number(value("--limit")[0]) : undefined,
+        log: (m) => console.error(m),
+        beforeBook: unit ? async () => {
+          if (!active()) return;
+          console.error(`${unit} is running; waiting`);
+          while (active()) await new Promise((r) => setTimeout(r, 15_000));
+        } : undefined,
+      });
+      index.close();
+      data.close();
+      console.log(flags.includes("--json") ? JSON.stringify(report, null, 2) : formatDryRun(report));
       break;
     }
     case "backup": {

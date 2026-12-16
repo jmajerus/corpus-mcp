@@ -1,11 +1,13 @@
 export {
-  type DocumentFormat, type ExtractOptions, type ExtractorVersion, type ExtractedDocument, type ExtractedPage, type OutlineEntry,
-  EXTRACTOR_VERSION, extractDocument, extractPages, flattenOutline, isReflowable, openDocument, sectionPaths,
+  type DocumentFormat, type ExtractOptions, type ExtractorVersion, type ExtractedDocument, type ExtractedPage, type OutlineEntry, type PdfMetadata,
+  EXTRACTOR_VERSION, extractDocument, extractPages, flattenOutline, isReflowable, openDocument, pdfMetadata, readPdfMetadata, sectionPaths,
 } from "./extract.js";
 export { chunkPage } from "./chunk.js";
 export {
-  type InferOptions, type LabelPage, type LabelRange, type PrintedContentsEntry, type PrintedNumbering, type TextQuality,
-  inferNumbering, labelStyle, pinnedLabels, printedContents, textQuality,
+  type DecideLabelsOptions, type InferOptions, type LabelDecision, type LabelPage, type LabelPin, type LabelRange, type LabelSource,
+  type PrintedContentsEntry, type PrintedNumbering, type ProducerInfo, type TextQuality,
+  PRINTED_SOURCES, classifyProducer, decideLabels, detectUnpaginated, inferNumbering, labelStyle, labelToSend, pinnedLabels,
+  positionsOnly, printedContents, textQuality, zoteroRange,
 } from "./page-labels.js";
 export {
   type LocateOptions, type MatchPage, type QuoteAnchor,

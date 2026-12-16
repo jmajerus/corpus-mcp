@@ -12,7 +12,7 @@ where text, pins, and quotes are stored is the caller's business.
 From a GitHub release (npm can't install a git subdirectory):
 
 ```bash
-npm install https://github.com/jmajerus/corpus-mcp/releases/download/pdf-text-v1.1.0/jmajerus-pdf-text-1.1.0.tgz
+npm install https://github.com/jmajerus/corpus-mcp/releases/download/pdf-text-v1.2.0/jmajerus-pdf-text-1.2.0.tgz
 ```
 
 Before a release, on the same machine: `npm install ../corpus-mcp/packages/pdf-text` (build it first with
@@ -31,7 +31,9 @@ const sections = sectionPaths(doc.outline, doc.pages.length); // each page's out
 const passages = chunkPage(doc.pages[0].paragraphs);           // ~220-word passages, never across a page
 ```
 
-`label` is the page label the PDF itself carries, or null. Running heads and folios (short blocks in the
+`label` is the page label the PDF itself carries, or null. A PDF's `metadata` is its document info's
+`{ producer, creator }` (null for a field it leaves out); `readPdfMetadata(bytes)` reads them alone, loading
+no page, for a text stored before 1.2.0. Running heads and folios (short blocks in the
 top and bottom 8% of the page) are left out of `paragraphs`; with `margins: true` they come back as
 `margins`, which `inferNumbering` reads. Store `EXTRACTOR_VERSION` with what you extract, and re-extract
 when it changes.
@@ -70,6 +72,36 @@ starts or ends with one. A number the same on every page (a volume, a year) neve
 it can't outvote the folios. The default offsets suit books (front matter of up to 40 pages); papers need
 the wide range above. A pin is a list of ranges, `{ file_page, page_label }`, arabic or roman, each
 running to the next; keep pins wherever you keep data that can't be rebuilt.
+
+### Where the labels come from
+
+```ts
+import { decideLabels, labelToSend } from "@jmajerus/pdf-text";
+
+const d = decideLabels(pages, { metadata: doc.metadata, pin, zoteroPages, offsets, autoUnpaginated: false });
+// d.source: "pinned" | "pdf" | "inferred" | "zotero_pages" | "file" | "unpaginated"; d.labels: one per page
+labelToSend(d.labels[i], d.source); // null unless the source is printed numbering: never cite a file position
+```
+
+One order for every service: a pin (`LabelRange[]`, or `"unpaginated"`; the caller checks it was made on this
+file) → the PDF's own labels, unless they are only 1, 2, 3… (`positionsOnly`) → the numbering inferred from
+the contents and folios → a reference manager's page range that spans exactly the file's pages
+(`zoteroPages`, papers) → unpaginated (tier 1) → the file positions (`"file"`). A reflowable document
+(`reflowable: true`) is unpaginated.
+
+Unpaginated detection (`detectUnpaginated`, `classifyProducer`) is for a PDF with no page-label metadata
+and no numbering found:
+
+- **Tier 1**: its Producer or Creator is a converter that lays a reflowable text out on pages of its own
+  (calibre, ebook-convert, wkhtmltopdf, HeadlessChrome, Chromium, Chrome, Skia/PDF). With
+  `autoUnpaginated: true` it is `"unpaginated"`, every label null. Off by default: then it stays `"file"`.
+- **Tier 2**: its maker makes both kinds (Pandoc, WeasyPrint, Prince, Ghostscript, LibreOffice) or isn't
+  named. It stays `"file"`.
+
+Either way `detected` says which tier matched and which maker, and `unpaginated_hint` is true while the
+source is `"file"`: check a page, then pin the printed numbering or pin it unpaginated. Any other maker (a
+typesetter, a scanner) gets no hint. Pass the folios (`margins`) in `pages`: without them a converter's PDF
+that prints page numbers in its foot looks like one that prints none.
 
 ### Quotes
 
@@ -110,6 +142,11 @@ To run a `.ts` worker under tsx, pass `execArgv: ["--import", "tsx"]` with the U
 
 Semver. A change to what extraction produces for the same file bumps `EXTRACTOR_VERSION` and the
 package's minor version at least.
+
+- 1.2.0: `metadata` (Producer, Creator) on a PDF's `ExtractedDocument`, and `readPdfMetadata`;
+  `decideLabels`, `detectUnpaginated`, `classifyProducer`, `positionsOnly`, `zoteroRange`, `LabelSource`,
+  `PRINTED_SOURCES`, `labelToSend`. Text and `EXTRACTOR_VERSION` (2) are unchanged.
+- 1.1.0: extraction version 2.
 
 ## License
 

@@ -22,6 +22,8 @@ export interface PdfSpec {
   outline?: { title: string; page: number; children?: { title: string; page: number }[] }[];
   /** [startIndex, style, firstNumber] ranges, e.g. [[0, "r", 1], [2, "D", 1]]. */
   labels?: [number, string, number][];
+  /** The document info's Producer and Creator. */
+  info?: { producer?: string; creator?: string };
 }
 
 export function makePdf(spec: PdfSpec): Buffer {
@@ -36,6 +38,8 @@ export function makePdf(spec: PdfSpec): Buffer {
     doc.insertPage(-1, doc.addPage([0, 0, 612, 792], 0, resources, content));
   });
   for (const [start, style, first] of spec.labels ?? []) doc.setPageLabels(start, style, "", first);
+  if (spec.info?.producer !== undefined) doc.setMetaData("info:Producer", spec.info.producer);
+  if (spec.info?.creator !== undefined) doc.setMetaData("info:Creator", spec.info.creator);
   if (spec.outline) {
     const it = doc.outlineIterator();
     for (const entry of spec.outline) {
