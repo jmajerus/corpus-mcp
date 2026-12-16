@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type Anchor, reanchorAnchors, storeAnchor, verifyPassage } from "../src/anchors.js";
+import { type Anchor, anchorChanges, reanchorAnchors, storeAnchor, verifyPassage } from "../src/anchors.js";
 import { relocatedAnchorPlanner } from "../src/anchor-migration.js";
 import type { Config } from "../src/config.js";
 import { openDataStore } from "../src/data.js";
@@ -173,6 +173,9 @@ describe("pinning page labels", () => {
     const body = answer.body as { match: boolean; exact: boolean; text: string; restored: { letters: number; stored_text: string }; anchor: Anchor };
     expect(body).toMatchObject({ match: true, exact: true, text: "The subject of craftsmanship is often overlooked.", restored: { kind: "dropped-ligatures", letters: 3 } });
     expect(body.anchor).toMatchObject({ text: "Te subject of crafsmanship is ofen overlooked.", reading: "The subject of craftsmanship is often overlooked." });
+    // No page-label metadata: the file position (file_page 4) is never sent as a printed page.
+    expect(body).toMatchObject({ file_page: 4, page_label: null, end_page_label: null, locator: null, label_source: "file" });
+    expect(body.anchor).toMatchObject({ page_label: null, end_page_label: null, label_source: "file" });
     expect(storeAnchor(c, o, { quote_id: 875, anchor: body.anchor }).status).toBe(201);
     expect(c.data.prepare("SELECT reading FROM anchors WHERE quote_id = 875").pluck().get()).toBe("The subject of craftsmanship is often overlooked.");
     // Posting it again is a no-op; a reading that isn't the text restored is refused.
@@ -187,7 +190,7 @@ describe("pinning page labels", () => {
 
   it("reports the file-position labels, the inferred numbering, the contents, and the text quality in the outline", () => {
     const outline = bookOutline(c, "main:14") as ReturnType<typeof bookOutline> & Record<string, any>;
-    expect(outline.page_labels).toMatchObject({ source: "file_position", inferred: { offset: 1, suggested_pin: { file_page: 2, page_label: "1" } } });
+    expect(outline.page_labels).toMatchObject({ source: "file", inferred: { offset: 1, suggested_pin: { file_page: 2, page_label: "1" } } });
     expect(outline.page_labels.note).toMatch(/pin_page_labels with file_page 2 and page_label "1"/);
     expect(outline.printed_contents.map((e: { title: string; file_page: number; found: boolean }) => [e.title, e.file_page, e.found]))
       .toEqual([["Introduction", 4, true], ["Second Chapter", 7, true], ["Third Chapter", 10, true]]);
@@ -205,7 +208,12 @@ describe("pinning page labels", () => {
     expect(pinned).toMatchObject({ status: "pinned", quotes_relabelled: 1, sample: [{ file_page: 4, page_label: "3" }, { file_page: 14, page_label: "13" }, { file_page: 20, page_label: "19" }] });
     expect(pinned.warnings).toEqual(["File pages 1–3 get no page_label. Pin another range for numbered front matter."]);
     expect(pinPageLabels(c, { book_id: "main:14", file_page: 4, page_label: "3" })).toMatchObject({ status: "unchanged" });
-    expect((bookOutline(c, "main:14") as Record<string, any>).page_labels.source).toBe("pin_pending");
+    expect((bookOutline(c, "main:14") as Record<string, any>).page_labels).toMatchObject({ source: "pinned", pin: { state: "pending" } });
+    // Verify and cite_passage use the pin before the refresh writes it into the index.
+    const pending = verifyPassage(c, o, { book: "main:14", text: "The subject of craftsmanship is often overlooked." }).body as Record<string, any>;
+    expect(pending).toMatchObject({ page_label: "3", locator: "p. 3", label_source: "pinned", anchor: { page_label: "3", label_source: "pinned" } });
+    expect(c.db.prepare("SELECT label FROM pages WHERE book_id = 'main:14' AND page_index = 3").pluck().get()).toBe("4");
+    expect(citePassage(c, { book_id: "main:14", file_page: 4 })).toMatchObject({ locator: { label: "page", locator: "3" }, position: { page_label: "3", label_source: "pinned" } });
 
     // The refresh, with the index open for writing.
     const db = openDatabase(config.dbPath);
@@ -215,8 +223,9 @@ describe("pinning page labels", () => {
     expect(anchor).toBe("3");
     const change = c.data.prepare("SELECT kind, anchor FROM anchor_changes ORDER BY seq DESC LIMIT 1").get() as { kind: string; anchor: string };
     expect(change.kind).toBe("reanchored");
-    expect(JSON.parse(change.anchor)).toMatchObject({ page_label: "3", start_page: 3 });
-    expect((bookOutline(c, "main:14") as Record<string, any>).page_labels.source).toBe("pinned");
+    expect(JSON.parse(change.anchor)).toMatchObject({ page_label: "3", start_page: 3, label_source: "pinned" });
+    expect((bookOutline(c, "main:14") as Record<string, any>).page_labels).toMatchObject({ source: "pinned", pin: { state: "applied" } });
+    expect(c.db.prepare("SELECT label_source FROM books WHERE id = 'main:14'").pluck().get()).toBe("pinned");
     expect(citePassage(c, { book_id: "main:14", page_label: "3" }).position).toMatchObject({ file_page: 4, page_label: "3" });
     expect(readBook(c, { book_id: "main:14", file_page: 1, end_file_page: 2 })).toMatch(/--- file_page 1 ---/);
 
@@ -226,6 +235,8 @@ describe("pinning page labels", () => {
     applyPageLabelPins(db, c.data, root);
     expect(c.db.prepare("SELECT label FROM pages WHERE book_id = 'main:14' AND page_index = 3").pluck().get()).toBe("4");
     expect(c.data.prepare("SELECT COUNT(*) FROM page_label_pins").pluck().get()).toBe(0);
+    expect(c.db.prepare("SELECT label_source FROM books WHERE id = 'main:14'").pluck().get()).toBe("file");
+    expect(c.data.prepare("SELECT page_label, label_source FROM anchors WHERE quote_id = 875").get()).toEqual({ page_label: null, label_source: "file" });
     db.close();
   });
 
@@ -246,5 +257,69 @@ describe("pinning page labels", () => {
     expect(() => pinPageLabels(c, { book_id: "main:14", file_page: 99, page_label: "1" })).toThrow(/outside main:14/);
     expect(() => pinPageLabels(c, { book_id: "main:14", file_page: 2, page_label: "two" })).toThrow(/neither an arabic/);
     expect(() => pinPageLabels(c, { book_id: "main:14" })).toThrow(/Pass file_page and page_label/);
+    for (const args of [{ ranges: [{ file_page: 4, page_label: "3" }] }, { file_page: 4, page_label: "3" }, { page_label: "3" }, { clear: true }]) {
+      expect(() => pinPageLabels(c, { book_id: "main:14", unpaginated: true, ...args }), JSON.stringify(args)).toThrow(/unpaginated: true can't be given/);
+    }
+  });
+
+  it("cites a file position as no page at all", () => {
+    const cite = citePassage(c, { book_id: "main:14", file_page: 5, end_file_page: 6 });
+    expect(cite.locator).toBeNull();
+    expect(cite.position).toMatchObject({ file_page: 5, end_file_page: 6, page_label: null, end_page_label: null, label_source: "file" });
+    expect(cite.citation).not.toHaveProperty("pages");
+    expect(cite.warnings.join(" ")).toMatch(/only file positions.*render_page.*pin_page_labels.*unpaginated: true/);
+  });
+
+  it("pins a PDF as unpaginated: no labels at once in verify, then in the index and the anchors, until cleared", () => {
+    const quote = "Te dierent eects of crafsmanship are many.";
+    const found = verifyPassage(c, o, { book: "main:14", text: quote }).body as { anchor: Anchor };
+    expect(storeAnchor(c, o, { quote_id: 877, anchor: found.anchor }).status).toBe(201);
+    const db = openDatabase(config.dbPath);
+    // Pinned with printed numbering first, so the anchors have labels to lose.
+    pinPageLabels(c, { book_id: "main:14", file_page: 4, page_label: "3" });
+    applyPageLabelPins(db, c.data, root);
+    expect(c.data.prepare("SELECT page_label FROM anchors WHERE quote_id = 877").pluck().get()).toBe("12");
+
+    const pinned = pinPageLabels(c, { book_id: "main:14", unpaginated: true }, "editor@example.org");
+    expect(pinned).toMatchObject({ status: "replaced", unpaginated: true, quotes_relabelled: 2 });
+    expect(pinPageLabels(c, { book_id: "main:14", unpaginated: true })).toMatchObject({ status: "unchanged" });
+    expect(verifyPassage(c, o, { book: "main:14", text: quote }).body).toMatchObject({ page_label: null, locator: null, label_source: "unpaginated" });
+    expect(citePassage(c, { book_id: "main:14", file_page: 13 }).warnings.join(" ")).toMatch(/pinned as unpaginated/);
+    expect((bookOutline(c, "main:14") as Record<string, any>).page_labels).toMatchObject({ source: "unpaginated", pin: { unpaginated: true, state: "pending" } });
+
+    const since = (anchorChanges(c, "0").body as { last: number }).last;
+    expect(applyPageLabelPins(db, c.data, root)).toMatchObject({ books: 1, pages: 17, anchors: 2 });
+    expect(c.db.prepare("SELECT COUNT(*) FROM pages WHERE book_id = 'main:14' AND label IS NOT NULL").pluck().get()).toBe(0);
+    expect(c.db.prepare("SELECT label_source FROM books WHERE id = 'main:14'").pluck().get()).toBe("unpaginated");
+    const changes = (anchorChanges(c, String(since)).body as { changes: { quote_id: number; kind: string; anchor: Anchor }[] }).changes;
+    expect(changes.map((ch) => [ch.quote_id, ch.kind, ch.anchor.page_label, ch.anchor.label_source])).toEqual([[875, "reanchored", null, "unpaginated"], [877, "reanchored", null, "unpaginated"]]);
+    expect((bookOutline(c, "main:14") as Record<string, any>).page_labels).toMatchObject({ source: "unpaginated", pin: { state: "applied" } });
+    expect(reanchorAnchors(c.db, c.data)).toEqual({ reanchored: 0, orphaned: 0, found: 0 });
+
+    // A numbering pin replaces the mark; clearing gives the PDF its own labels (file positions) back.
+    expect(pinPageLabels(c, { book_id: "main:14", file_page: 4, page_label: "3" })).toMatchObject({ status: "replaced" });
+    expect(verifyPassage(c, o, { book: "main:14", text: quote }).body).toMatchObject({ page_label: "12", label_source: "pinned" });
+    pinPageLabels(c, { book_id: "main:14", clear: true });
+    // Until the refresh restores the PDF's own labels, none are sent: the stored ones may be the pin's.
+    expect(verifyPassage(c, o, { book: "main:14", text: quote }).body).toMatchObject({ page_label: null, label_source: "file" });
+    applyPageLabelPins(db, c.data, root);
+    expect(c.db.prepare("SELECT label FROM pages WHERE book_id = 'main:14' AND page_index = 12").pluck().get()).toBe("13");
+    expect(c.data.prepare("SELECT page_label, label_source FROM anchors WHERE quote_id = 877").get()).toEqual({ page_label: null, label_source: "file" });
+    db.close();
+  });
+
+  it("sends label_source for anchors stored before it, at the next refresh: verified ones as changes, orphaned ones quietly", () => {
+    // As anchors stored before label_source: a file position as page_label, and no source.
+    c.data.prepare("UPDATE anchors SET page_label = '13', end_page_label = '13', label_source = NULL WHERE quote_id = 877").run();
+    c.data.prepare(`INSERT INTO anchors (quote_id, calibre_uuid, book_id, sha256, start_page, start_offset, end_page, end_offset, page_label, end_page_label,
+      section_path, prefix, suffix, text, status, created_at, updated_at)
+      SELECT 878, calibre_uuid, book_id, sha256, 2, 0, 2, 5, '3', '3', NULL, '', '', 'Gone.', 'orphaned', created_at, updated_at FROM anchors WHERE quote_id = 877`).run();
+    const since = (anchorChanges(c, "0").body as { last: number }).last;
+    expect(reanchorAnchors(c.db, c.data)).toEqual({ reanchored: 1, orphaned: 0, found: 0 });
+    const changes = (anchorChanges(c, String(since)).body as { changes: { quote_id: number; anchor: Anchor }[] }).changes;
+    expect(changes.map((ch) => [ch.quote_id, ch.anchor.page_label, ch.anchor.label_source])).toEqual([[877, null, "file"]]);
+    expect(c.data.prepare("SELECT page_label, end_page_label, label_source, status FROM anchors WHERE quote_id = 878").get())
+      .toEqual({ page_label: null, end_page_label: null, label_source: "file", status: "orphaned" });
+    expect(reanchorAnchors(c.db, c.data)).toEqual({ reanchored: 0, orphaned: 0, found: 0 });
   });
 });

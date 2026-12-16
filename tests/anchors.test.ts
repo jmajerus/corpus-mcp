@@ -8,7 +8,7 @@ import { openDatabase } from "../src/db.js";
 import { scanLibraries } from "../src/indexer.js";
 import type { Corpus } from "../src/tools.js";
 import { Vocabulary } from "../src/vocabulary.js";
-import { makeLibrary, makePdf, tempDir } from "./fixtures.js";
+import { makeEpub, makeLibrary, makePdf, tempDir } from "./fixtures.js";
 
 let root: string;
 let c: Corpus;
@@ -33,6 +33,7 @@ beforeAll(() => {
       outline: [{ title: "Chapter 1: First Part", page: 1 }, { title: "Second Part", page: 2 }, { title: "Chapter 3: Reconciliation", page: 3 },
         { title: "Part", page: 4 }, { title: "Notes", page: 4, children: [{ title: "Notes", page: 4 }] }],
     }) } },
+    { id: 8, title: "Reflowed", authors: ["Rae Flow"], files: { epub: makeEpub("Reflowed", [{ title: "Opening", paragraphs: ["An e-book has reading locations, not pages."] }]) } },
     { id: 5, title: "Diary", authors: ["Dee Self"], tags: ["private"], files: { pdf: makePdf({ pages: [["Not for anyone at all."]] }) } },
   ]);
   const vocabularyPath = path.join(import.meta.dirname, "vocabulary.json");
@@ -98,7 +99,14 @@ describe("verify", () => {
     expect(answer.status).toBe(200);
     const body = answer.body as { match: boolean; closest: { page: number; snippet: string }[]; book: { book_id: string } };
     expect(body).toMatchObject({ match: false, book: { book_id: "main:1" } });
-    expect(body.closest[0]).toMatchObject({ page: expect.any(Number), snippet: expect.stringContaining("«") });
+    expect(body.closest[0]).toMatchObject({ page: expect.any(Number), snippet: expect.stringContaining("«"), label_source: "file", page_label: null, locator: null });
+  });
+
+  it("says where page labels come from, and sends none that aren't printed numbers", () => {
+    // A PDF with no page-label metadata, in an index the refresh hasn't given label_source yet.
+    expect(c.db.prepare("SELECT label_source FROM books WHERE id = 'main:1'").pluck().get()).toBeNull();
+    expect(matched({ book: "main:1", text: PASSAGE })).toMatchObject({ page_label: null, locator: null, label_source: "file", anchor: { page_label: null, label_source: "file" } });
+    expect(matched({ book: "main:8", text: "reading locations, not pages" })).toMatchObject({ page_label: null, locator: null, label_source: "unpaginated", anchor: { label_source: "unpaginated" } });
   });
 
   it("says when there's no book, no text, or more than one book", () => {

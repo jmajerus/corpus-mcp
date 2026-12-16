@@ -25,7 +25,7 @@ Both are set where each tool is registered, in [`src/server.ts`](../src/server.t
 | `render_page` | Render PDF page | | Returns a PNG of a PDF page, for figures, tables, and equations. |
 | `cite_passage` | Cite a book | | A book's citation as a CSL JSON item, with a CSL locator for a page range, the reading position, and filing data: a BibTeX entry, a valid ISBN, or printed ISBN candidates, and the printed year when Calibre has none (see [Citations](citations.md)). |
 | `pin_citekey` | Pin a book's citekey | ✓ | Records the citekey a book was given elsewhere, such as in the reference manager it was filed in, then refreshes the Zotero mirror and answers with the book's match (`zotero`, `zotero_state`, `zotero_note`). |
-| `pin_page_labels` | Pin a PDF's page numbering | ✓ | Records a PDF's printed numbering when its `page_label`s are wrong (a PDF with no page-label metadata gets its file positions). The next refresh applies it to every `page_label` and to quote-mcp's anchors. See [Printed pages](#printed-pages). |
+| `pin_page_labels` | Pin a PDF's page numbering | ✓ | Records a PDF's printed numbering when its `page_label`s are wrong (a PDF with no page-label metadata gets its file positions), or that it has none (`unpaginated: true`). Verify and `cite_passage` use it at once; the next refresh applies it to every `page_label` and to quote-mcp's anchors. See [Printed pages](#printed-pages). |
 | `get_tag_vocabulary` | Get tag vocabulary | | The vocabulary's terms as Calibre tags, the controlled vocabulary for categories, with scope notes and, for terms not yet confirmed in terminology-mcp, their status. |
 | `vocabulary_report` | Vocabulary report | | How Calibre's tags stand against the vocabulary: retired terms still in use, tags shaped like terms the vocabulary lacks, and books tagged only at a broad term. |
 | `add_provisional_term` | Add a provisional term | ✓ | Proposes a term to terminology-mcp, copied from a reference-vocabulary term (`source`); usable for tagging at once, provisional until its owner confirms it there. |
@@ -81,9 +81,19 @@ file positions instead, which are wrong whenever the printed numbering doesn't
 start on the first page. *Zero Spaces* (`main:14`) prints one lower all the way
 through, behind a ResearchGate cover sheet.
 
-`get_book_outline` says which it is in `page_labels.source`: `pdf`,
-`file_position`, `pinned`, `pin_pending` (pinned, applied by the next refresh), or
-`pin_for_other_file` (pinned against a file since replaced, so not applied). For a
+Every book has a label source ([src/label-source.ts](../src/label-source.ts)), the
+same enum as papers-mcp's: `pdf` (the PDF's own labels), `file` (no labels, so the
+stored ones are file positions), `pinned`, or `unpaginated` (an EPUB or MOBI, or a
+PDF pinned `unpaginated: true`); `inferred` and `zotero_pages` are papers-mcp's for
+now. Only `pdf` and `pinned` labels are printed page numbers: for `file` and
+`unpaginated`, `/api/verify`, its `anchor`, every anchor in `/api/anchors/changes`,
+and `cite_passage` send `page_label: null` and no locator, with `label_source`, so a
+file position is never cited as a page. `read_book`, `search_corpus`, and the Reader
+still show the stored labels. The refresh writes it to `books.label_source`.
+
+`get_book_outline` says which it is in `page_labels.source`, and, for a pin,
+`page_labels.pin.state`: `applied`, `pending` (applied by the next refresh), or
+`for_other_file` (pinned against a file since replaced, so not applied). For a
 PDF it also infers the printed numbering from two kinds of evidence: where the
 printed contents' headings start (an entry printed at 15 whose heading starts on
 file page 16 says +1), and folios the text kept. `page_labels.inferred` gives the
@@ -95,8 +105,12 @@ roman front matter and an arabic body. Pages before the first range get no label
 The pin is kept in `data.db` by Calibre UUID, with the file's sha256; the server
 reads the index read-only, so the refresh (`corpus-mcp index`, every ten minutes)
 writes it into the index and gives quote-mcp's anchors on the book their new
-labels, each a `reanchored` change quote-mcp follows. `clear: true` goes back to
-the PDF's own labels at the next refresh.
+labels, each a `reanchored` change quote-mcp follows. Verify and `cite_passage`
+apply a pin at once, before the refresh. `unpaginated: true` (not with a numbering
+or `clear`; refused for EPUB and MOBI) says the PDF prints no page numbers: the
+refresh takes every label away, and quotes from it are cited by chapter.
+`clear: true` goes back to the PDF's own labels at the next refresh; until then no
+labels are sent for the book.
 
 `text_quality` reports words whose letters the text lost to ligature glyphs ("Te"
 for "The", "afer" for "after", "dierent" for "different"), and characters with no

@@ -173,7 +173,8 @@ function stageBook(db: DB, data: DataStore, booksRoot: string, id: string, sourc
         if (p.result.status === "review" || (p.result.status === "unchanged" && backend === "source")) continue;
         const a = p.result.anchor;
         if (p.kind === "anchor") {
-          const anchor: Anchor = { ...a, calibre_uuid: book.uuid!, sha256: book.sha256,
+          // An EPUB: its locations have no printed numbers (storeAnchor works the labels out again anyway).
+          const anchor: Anchor = { ...a, calibre_uuid: book.uuid!, sha256: book.sha256, label_source: "unpaginated",
             page_label: newPages[a.start_page].label, end_page_label: newPages[a.end_page].label, section: newPages[a.start_page].section_path };
           const response = storeAnchor({ db, data } as Corpus, { excludeTags: [] }, { quote_id: p.id, anchor });
           if (response.status !== 200) throw new Error(`Staged anchor #${p.id} failed verification.`);

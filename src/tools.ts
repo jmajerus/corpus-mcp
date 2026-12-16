@@ -8,6 +8,7 @@ import { type DataStore, type PinnedCitekey, allPinned, pinnedByKey, pinnedByUui
 import type { DB } from "./db.js";
 import { type BookFormat, openBook } from "./extract.js";
 import { type IsbnCandidate, validIsbn } from "./isbn.js";
+import { labelView } from "./label-source.js";
 import type { YearCandidate } from "./years.js";
 import { pathSegment } from "./urls.js";
 import { PdfTimeout, pdfWorkers } from "./pdf-runner.js";
@@ -52,6 +53,8 @@ export interface BookRow {
   description: string | null; format: BookFormat | null; file_path: string | null; sha256: string | null; reflowable: number | null;
   page_count: number | null; status: string; error: string | null; calibre_id: number; file_size: number | null; text_chars: number | null;
   extractor_version?: number | null;
+  /** Where its page labels come from (src/label-source.ts), written by the refresh; absent in an index from before the column. */
+  label_source?: string | null;
 }
 
 interface PageRow { page_index: number; label: string | null; section_path: string | null; text: string }
@@ -764,19 +767,26 @@ export function citePassage(c: Corpus, args: CiteArgs) {
     if (end < from) throw new ToolError(`The cited range ends (file_page ${end}) before it starts (file_page ${from}).`);
     const pageRow = c.db.prepare<[string, number], PageRow>("SELECT * FROM pages WHERE book_id = ? AND page_index = ?");
     const first = pageRow.get(book.id, from - 1)!;
-    const last = pageRow.get(book.id, end - 1)!;
-    if (!book.reflowable) {
-      const a = first.label ?? String(from);
-      const b = last.label ?? String(end);
-      locator = { label: "page", locator: a === b ? a : `${a}-${b}` };
-      citation.pages = locator.locator;
-      if (!first.label) warnings.push("This PDF has no printed page labels; the locator is the file page.");
-    } else {
+    // A file position is never cited as a printed page: only printed numbering gives a locator, and a pin
+    // not yet in the index already counts (src/label-source.ts).
+    const view = labelView(c.db, c.data, book);
+    const a = view.label(from - 1);
+    const b = view.label(end - 1);
+    if (book.reflowable) {
       warnings.push("EPUB and MOBI locations are not page numbers, so there is no locator. Name the chapter (position.section) in the text if it matters.");
+    } else if (a) {
+      locator = { label: "page", locator: !b || a === b ? a : `${a}-${b}` };
+      citation.pages = locator.locator;
+    } else if (view.source === "unpaginated") {
+      warnings.push("This PDF is pinned as unpaginated: it has no printed page numbers, so there is no locator. Cite it by chapter (position.section).");
+    } else if (view.source === "file") {
+      warnings.push("This PDF has no page-label metadata, so its page labels are only file positions and there is no locator. Check the page with render_page, then pin the printed numbering with pin_page_labels (file_page and page_label), or pin_page_labels unpaginated: true if it prints no page numbers; until then cite it by chapter (position.section).");
+    } else {
+      warnings.push("This page has no printed number (front matter or a cover), so there is no locator. Cite it by chapter (position.section).");
     }
     position = {
-      file_page: from, end_file_page: end, page_kind: book.reflowable ? "location" : "page", section: first.section_path,
-      ...(book.reflowable ? {} : { page_label: first.label, end_page_label: last.label }),
+      file_page: from, end_file_page: end, page_kind: book.reflowable ? "location" : "page", section: first.section_path, label_source: view.source,
+      ...(book.reflowable ? {} : { page_label: a, end_page_label: b }),
       // Deprecated: file_page's old names, for one release.
       page: from, end_page: end,
     };

@@ -4,9 +4,10 @@ import {
   type LabelPage as PageText, type LabelRange, type PrintedNumbering, inferNumbering, labelStyle, pinnedLabels, printedContents, textQuality,
 } from "@jmajerus/pdf-text";
 import * as mupdf from "mupdf";
-import { recordChange } from "./anchors.js";
+import { relabelAnchors } from "./anchors.js";
 import { type DataStore, recordChanges, resolveUuid } from "./data.js";
 import type { DB } from "./db.js";
+import { type LabelSource, isClear, labelView, pageLabelPin, pinFromRow, pinHolds, storedLabelSource, updateLabelSources } from "./label-source.js";
 import { type BookRow, type Corpus, ToolError, getBook, getBookOutline } from "./tools.js";
 
 /**
@@ -24,37 +25,31 @@ export {
   inferNumbering, labelStyle, pinnedLabels, printedContents, textQuality,
 } from "@jmajerus/pdf-text";
 
-export interface PageLabelPin {
-  calibre_uuid: string; book_id: string; title: string; ranges: LabelRange[]; sha256: string | null;
-  pinned_at: string; pinned_by: string | null;
-}
-
-export function pageLabelPin(data: DataStore, uuid: string | null): PageLabelPin | undefined {
-  if (!uuid) return undefined;
-  const row = data.prepare("SELECT * FROM page_label_pins WHERE calibre_uuid = ?").get(resolveUuid(data, uuid)) as (Omit<PageLabelPin, "ranges"> & { ranges: string }) | undefined;
-  return row ? { ...row, ranges: JSON.parse(row.ranges) as LabelRange[] } : undefined;
-}
+export { type PageLabelPin, pageLabelPin } from "./label-source.js";
 
 interface PinnedBook { id: string; uuid: string; title: string; sha256: string | null; file_path: string | null; page_count: number; reflowable: number | null }
 
 /**
- * The refresh's step: writes each pin's labels into the index, and the labels of quote-mcp's anchors on
- * those books, each a change quote-mcp follows. A pin made against another file of the book (its sha256
- * differs) is left alone: the numbering may differ. A cleared pin (no ranges) gets the PDF's own labels
- * back, read from the file, and is then removed.
+ * The refresh's step: writes each pin's labels into the index, with the book's label_source, and the labels
+ * of quote-mcp's anchors on those books, each a change quote-mcp follows. A pin made against another file of
+ * the book (its sha256 differs) is left alone: the numbering may differ. An unpaginated pin takes every
+ * label away. A cleared pin (no ranges, not unpaginated) gets the PDF's own labels back, read from the
+ * file, and is then removed. Then every book whose label_source isn't known yet gets it.
  */
 export function applyPageLabelPins(db: DB, data: DataStore, booksRoot: string): { books: number; pages: number; anchors: number; stale: string[] } {
   const counts = { books: 0, pages: 0, anchors: 0, stale: [] as string[] };
-  const pins = (data.prepare("SELECT * FROM page_label_pins").all() as (Omit<PageLabelPin, "ranges"> & { ranges: string })[])
-    .map((r) => ({ ...r, ranges: JSON.parse(r.ranges) as LabelRange[] }));
+  const pins = (data.prepare("SELECT * FROM page_label_pins").all() as Parameters<typeof pinFromRow>[0][]).map(pinFromRow);
   const books = db.prepare<[string], PinnedBook>("SELECT id, uuid, title, sha256, file_path, page_count, reflowable FROM books WHERE uuid = ? COLLATE NOCASE AND status = 'indexed' AND NOT reflowable");
   const current = db.prepare<[string], { page_index: number; label: string | null }>("SELECT page_index, label FROM pages WHERE book_id = ? ORDER BY page_index");
   const setLabel = db.prepare("UPDATE pages SET label = ? WHERE book_id = ? AND page_index = ?");
   for (const pin of pins) {
+    // A clear is done once applied; its row goes first, so the anchors below read the book's own source.
+    if (isClear(pin)) data.prepare("DELETE FROM page_label_pins WHERE calibre_uuid = ? AND ranges = '[]' AND unpaginated = 0").run(pin.calibre_uuid);
     for (const book of books.all(pin.calibre_uuid)) {
-      if (pin.ranges.length && pin.sha256 && book.sha256 !== pin.sha256) { counts.stale.push(book.id); continue; }
+      if (!isClear(pin) && !pinHolds(pin, book.sha256)) { counts.stale.push(book.id); continue; }
       let wanted: (string | null)[];
-      if (pin.ranges.length) wanted = pinnedLabels(pin.ranges, book.page_count);
+      if (pin.unpaginated) wanted = Array.from({ length: book.page_count }, () => null);
+      else if (pin.ranges.length) wanted = pinnedLabels(pin.ranges, book.page_count);
       else {
         const labels = pdfLabels(booksRoot, book);
         if (!labels) continue;
@@ -66,12 +61,14 @@ export function applyPageLabelPins(db: DB, data: DataStore, booksRoot: string): 
         counts.books++;
         counts.pages += changed.length;
         recordChanges(data, [{ kind: "page_labels_applied", source: "cli", book_id: book.id, calibre_uuid: book.uuid, title: book.title,
-          detail: pin.ranges.length ? pin.ranges.map((r) => `file_page ${r.file_page} = ${r.page_label}`).join("; ") : "cleared: the PDF's own labels" }]);
+          detail: pin.unpaginated ? "unpaginated: no printed page numbers" : pin.ranges.length ? pin.ranges.map((r) => `file_page ${r.file_page} = ${r.page_label}`).join("; ") : "cleared: the PDF's own labels" }]);
       }
-      counts.anchors += relabelAnchors(db, data, book);
+      // A cleared book's source is what its restored labels say.
+      db.prepare("UPDATE books SET label_source = ? WHERE id = ?").run(isClear(pin) ? storedLabelSource(db, book) : pin.unpaginated ? "unpaginated" : "pinned", book.id);
+      counts.anchors += relabelAnchors(db, data, book.id);
     }
-    if (!pin.ranges.length) data.prepare("DELETE FROM page_label_pins WHERE calibre_uuid = ? AND ranges = '[]'").run(pin.calibre_uuid);
   }
+  updateLabelSources(db, data);
   return counts;
 }
 
@@ -95,81 +92,68 @@ function pdfLabels(booksRoot: string, book: PinnedBook): (string | null)[] | nul
   }
 }
 
-/** Gives a book's verified anchors the labels their pages now have, logging each change for quote-mcp. */
-function relabelAnchors(db: DB, data: DataStore, book: PinnedBook): number {
-  const label = db.prepare<[string, number], string | null>("SELECT label FROM pages WHERE book_id = ? AND page_index = ?").pluck();
-  const rows = data.prepare("SELECT * FROM anchors WHERE calibre_uuid = ? COLLATE NOCASE AND status = 'verified' AND sha256 IS ?").all(book.uuid, book.sha256) as
-    { quote_id: number; calibre_uuid: string; sha256: string | null; start_page: number; start_offset: number; end_page: number; end_offset: number;
-      page_label: string | null; end_page_label: string | null; section_path: string | null; prefix: string; suffix: string; text: string; reading: string | null }[];
-  let n = 0;
-  for (const r of rows) {
-    const start = label.get(book.id, r.start_page) ?? null;
-    const end = label.get(book.id, r.end_page) ?? null;
-    if (start === r.page_label && end === r.end_page_label) continue;
-    const at = new Date().toISOString();
-    const anchor = {
-      calibre_uuid: r.calibre_uuid, sha256: r.sha256, start_page: r.start_page, start_offset: r.start_offset, end_page: r.end_page, end_offset: r.end_offset,
-      page_label: start, end_page_label: end, section: r.section_path, prefix: r.prefix, suffix: r.suffix, text: r.text,
-      ...(r.reading ? { reading: r.reading } : {}),
-    };
-    data.transaction(() => {
-      data.prepare("UPDATE anchors SET page_label = ?, end_page_label = ?, updated_at = ? WHERE quote_id = ?").run(start, end, at, r.quote_id);
-      recordChange(data, r.quote_id, "reanchored", "verified", anchor, at);
-    })();
-    n++;
-  }
-  return n;
-}
-
 // --- The tools' side -----------------------------------------------------------------------------
 
 function allPages(c: Corpus, bookId: string): PageText[] {
   return c.db.prepare("SELECT page_index, label, text FROM pages WHERE book_id = ? ORDER BY page_index").all(bookId) as PageText[];
 }
 
-/** Labels that are only file positions ("1", "2", …, or none): a PDF with no page-label metadata. */
-const positionsOnly = (pages: PageText[]) => pages.every((p) => p.label === null || p.label === String(p.page_index + 1));
-
 export interface PageLabelsReport {
   /**
-   * pdf: the PDF's own page labels. file_position: the PDF has none, so page_label is the file position.
-   * pinned: a pinned numbering, in effect. pin_pending: pinned, applied by the next refresh.
-   * pin_for_other_file: pinned against another file of this book, so not applied.
+   * Where page_label comes from, as verify, quote-mcp's anchors, and cite_passage have it now
+   * (src/label-source.ts): pdf (the PDF's own labels), file (it has none: page_label in read_book and search
+   * is the file position, and none is cited), pinned (a pinned numbering), or unpaginated (pinned: no printed
+   * page numbers).
    */
-  source: "pdf" | "file_position" | "pinned" | "pin_pending" | "pin_for_other_file";
-  pin?: { ranges: LabelRange[]; pinned_at: string; pinned_by: string | null };
+  source: LabelSource;
+  /**
+   * The pin, if any. state: applied (in the index), pending (read_book and search show it after the next
+   * refresh; verify and cite_passage use it already), or for_other_file (pinned against a file since
+   * replaced, so not applied).
+   */
+  pin?: { ranges: LabelRange[]; unpaginated: boolean; pinned_at: string; pinned_by: string | null; state: "applied" | "pending" | "for_other_file" };
   /** The printed numbering read from the book's contents and folios, when it can be. */
   inferred?: PrintedNumbering;
   note?: string;
 }
 
+const PIN_ADVICE = "Check a page with render_page, then pin the printed numbering with pin_page_labels (file_page and page_label), or pin_page_labels unpaginated: true if the PDF prints no page numbers (one converted from an e-book or a web page), so its quotes are cited by chapter.";
+
 function labelsReport(c: Corpus, book: BookRow, pages: PageText[], numbering: PrintedNumbering | null): PageLabelsReport {
   const pin = pageLabelPin(c.data, book.uuid);
   const inferred = numbering ? { inferred: numbering } : {};
-  if (pin && pin.ranges.length) {
-    const pinInfo = { pin: { ranges: pin.ranges, pinned_at: pin.pinned_at, pinned_by: pin.pinned_by } };
-    if (pin.sha256 && pin.sha256 !== book.sha256) {
-      return { source: "pin_for_other_file", ...pinInfo, ...inferred, note: "The numbering was pinned for another file of this book, so it isn't applied. Check the printed numbers and pin again with pin_page_labels." };
+  const { source } = labelView(c.db, c.data, book);
+  if (pin && !isClear(pin)) {
+    const pinInfo = (state: "applied" | "pending" | "for_other_file") => ({ pin: { ranges: pin.ranges, unpaginated: pin.unpaginated, pinned_at: pin.pinned_at, pinned_by: pin.pinned_by, state } });
+    if (!pinHolds(pin, book.sha256)) {
+      return { source, ...pinInfo("for_other_file"), ...inferred, note: `The ${pin.unpaginated ? "unpaginated mark was" : "numbering was"} pinned for another file of this book, so it isn't applied. Check the printed numbers and pin again with pin_page_labels.` };
     }
-    const wanted = pinnedLabels(pin.ranges, pages.length);
-    if (pages.every((p) => p.label === wanted[p.page_index])) return { source: "pinned", ...pinInfo };
-    return { source: "pin_pending", ...pinInfo, note: "The pinned numbering is applied by the next refresh, within about ten minutes; until then page_label is the old one." };
+    const wanted = pin.unpaginated ? pages.map(() => null) : pinnedLabels(pin.ranges, pages.length);
+    const pending = !pages.every((p) => p.label === wanted[p.page_index]);
+    const what = pin.unpaginated
+      ? "Pinned as unpaginated: the PDF has no printed page numbers, so its pages have no page_label and quotes from it are cited by chapter. pin_page_labels clear: true undoes it."
+      : null;
+    const later = "read_book and search_corpus show it after the next refresh, within about ten minutes; verify and cite_passage use it already.";
+    return { source, ...pinInfo(pending ? "pending" : "applied"), ...(what || pending ? { note: [what, pending ? later : null].filter(Boolean).join(" ") } : {}) };
   }
-  if (positionsOnly(pages)) {
+  if (pin) return { source, ...inferred, note: "The pin was cleared: the next refresh, within about ten minutes, gives the pages the PDF's own labels again. Until then no page_label is sent for this book." };
+  if (source === "file") {
     if (numbering && numbering.offset !== 0) {
       const { file_page, page_label } = numbering.suggested_pin;
       const shift = numbering.offset > 0 ? `${numbering.offset} lower` : `${-numbering.offset} higher`;
       return {
-        source: "file_position", ...inferred,
-        note: `This PDF has no page-label metadata, so page_label is the file position. The printed page numbers run ${shift} (file_page = printed page ${numbering.offset > 0 ? "+" : "−"} ${Math.abs(numbering.offset)}; evidence in inferred). Until they are pinned, cite by checking the number printed on the page (render_page). To fix every page_label and the quotes saved from this book: pin_page_labels with file_page ${file_page} and page_label "${page_label}", after checking one page.`,
+        source, ...inferred,
+        note: `This PDF has no page-label metadata, so page_label in read_book and search_corpus is the file position, and verify and cite_passage give no page to cite. The printed page numbers run ${shift} (file_page = printed page ${numbering.offset > 0 ? "+" : "−"} ${Math.abs(numbering.offset)}; evidence in inferred). To fix every page_label and the quotes saved from this book: pin_page_labels with file_page ${file_page} and page_label "${page_label}", after checking one page with render_page.`,
       };
     }
     return {
-      source: "file_position", ...inferred,
-      note: numbering ? "This PDF has no page-label metadata; page_label is the file position, and the printed numbers it shows agree." : "This PDF has no page-label metadata, so page_label is the file position, which may not be the printed number. Check a page with render_page; if they differ, pin the numbering with pin_page_labels.",
+      source, ...inferred,
+      note: numbering
+        ? `This PDF has no page-label metadata; page_label in read_book and search_corpus is the file position, and the printed numbers it shows agree, but verify and cite_passage give no page to cite until it is pinned. ${PIN_ADVICE}`
+        : `This PDF has no page-label metadata, so page_label in read_book and search_corpus is the file position, and verify and cite_passage give no page to cite. ${PIN_ADVICE}`,
     };
   }
-  return { source: "pdf" };
+  return { source };
 }
 
 /**
@@ -189,7 +173,7 @@ export function bookOutline(c: Corpus, bookId: string) {
   if (base.outline.length || !entries.length) return { ...base, page_labels, text_quality };
   // With a pinned numbering in effect, a printed page names its file page directly.
   const byLabel = new Map<string, number[]>();
-  if (page_labels.source === "pinned") for (const p of pages) if (p.label) byLabel.set(p.label, [...(byLabel.get(p.label) ?? []), p.page_index + 1]);
+  if (page_labels.pin?.state === "applied" && !page_labels.pin.unpaginated) for (const p of pages) if (p.label) byLabel.set(p.label, [...(byLabel.get(p.label) ?? []), p.page_index + 1]);
   const printed_contents = entries.map((e) => {
     const labelled = byLabel.get(e.printed_page);
     return labelled?.length === 1 ? { ...e, file_page: labelled[0] } : e;
@@ -200,11 +184,12 @@ export function bookOutline(c: Corpus, bookId: string) {
   };
 }
 
-export interface PinPageLabelsArgs { book_id: string; file_page?: number; page_label?: string; ranges?: LabelRange[]; clear?: boolean }
+export interface PinPageLabelsArgs { book_id: string; file_page?: number; page_label?: string; ranges?: LabelRange[]; clear?: boolean; unpaginated?: boolean }
 
 /**
- * pin_page_labels: records a PDF's printed page numbering against its Calibre UUID and the file it was
- * checked on. The refresh writes it into the index and quote-mcp's anchors (applyPageLabelPins).
+ * pin_page_labels: records a PDF's printed page numbering, or that it has none (unpaginated), against its
+ * Calibre UUID and the file it was checked on. The refresh writes it into the index and quote-mcp's anchors
+ * (applyPageLabelPins); verify and cite_passage use it at once (src/label-source.ts labelView).
  */
 export function pinPageLabels(c: Corpus, args: PinPageLabelsArgs, pinnedBy?: string, source: "agent" | "admin" = "agent") {
   if (c.writesPaused) throw new ToolError(c.writesPaused);
@@ -215,15 +200,30 @@ export function pinPageLabels(c: Corpus, args: PinPageLabelsArgs, pinnedBy?: str
   const existing = pageLabelPin(c.data, book.uuid);
   const at = new Date().toISOString();
   const log = (detail: string) => recordChanges(c.data, [{ kind: "page_labels_pinned", source, book_id: book.id, calibre_uuid: book.uuid, title: book.title, detail, actor: pinnedBy ?? null }]);
+  const givesNumbering = args.ranges !== undefined || args.file_page !== undefined || args.page_label !== undefined;
+  if (args.unpaginated && (givesNumbering || args.clear)) throw new ToolError("unpaginated: true can't be given with ranges, file_page and page_label, or clear: true.");
   if (args.clear) {
-    if (!existing || !existing.ranges.length) return { status: "unchanged", book_id: book.id, note: "No numbering is pinned for this book." };
-    c.data.prepare("UPDATE page_label_pins SET ranges = '[]', pinned_at = ?, pinned_by = ? WHERE calibre_uuid = ?").run(at, pinnedBy ?? null, existing.calibre_uuid);
+    if (!existing || isClear(existing)) return { status: "unchanged", book_id: book.id, note: "No numbering is pinned for this book." };
+    c.data.prepare("UPDATE page_label_pins SET ranges = '[]', unpaginated = 0, pinned_at = ?, pinned_by = ? WHERE calibre_uuid = ?").run(at, pinnedBy ?? null, existing.calibre_uuid);
     log("cleared");
-    return { status: "cleared", book_id: book.id, note: "The next refresh (within about ten minutes) gives the pages the PDF's own labels again, and updates the quotes saved from this book." };
+    return { status: "cleared", book_id: book.id, note: "The next refresh (within about ten minutes) gives the pages the PDF's own labels again, and updates the quotes saved from this book. Until then no page_label is sent for it." };
+  }
+  const verified = () => c.data.prepare("SELECT COUNT(*) FROM anchors WHERE calibre_uuid = ? COLLATE NOCASE AND status = 'verified'").pluck().get(book.uuid) as number;
+  if (args.unpaginated) {
+    if (existing?.unpaginated && existing.sha256 === book.sha256) return { status: "unchanged", book_id: book.id, unpaginated: true, pinned_at: existing.pinned_at };
+    c.data.prepare(`INSERT INTO page_label_pins (calibre_uuid, book_id, title, ranges, unpaginated, sha256, pinned_at, pinned_by) VALUES (?, ?, ?, '[]', 1, ?, ?, ?)
+      ON CONFLICT (calibre_uuid) DO UPDATE SET book_id = excluded.book_id, title = excluded.title, ranges = excluded.ranges, unpaginated = excluded.unpaginated,
+        sha256 = excluded.sha256, pinned_at = excluded.pinned_at, pinned_by = excluded.pinned_by`).run(resolveUuid(c.data, book.uuid), book.id, book.title, book.sha256, at, pinnedBy ?? null);
+    log("unpaginated: no printed page numbers");
+    const quotes = verified();
+    return {
+      status: existing && !isClear(existing) ? "replaced" : "pinned", book_id: book.id, unpaginated: true, quotes_relabelled: quotes,
+      note: `Verify and cite_passage give no page for this book from now on; the next refresh, within about ten minutes, takes the page_label off every page (read_book, search_corpus), and ${quotes} quote${quotes === 1 ? "" : "s"} saved from it lose${quotes === 1 ? "s" : ""} the printed page, as anchor changes quote-mcp follows, to be cited by chapter.`,
+    };
   }
   if (args.ranges && (args.file_page !== undefined || args.page_label !== undefined)) throw new ToolError("Pass ranges, or file_page with page_label, not both.");
   const ranges = args.ranges ?? (args.file_page !== undefined && args.page_label !== undefined ? [{ file_page: args.file_page, page_label: args.page_label }] : null);
-  if (!ranges?.length) throw new ToolError("Pass file_page and page_label (the number printed on that page), or ranges, or clear: true.");
+  if (!ranges?.length) throw new ToolError("Pass file_page and page_label (the number printed on that page), or ranges, or unpaginated: true, or clear: true.");
   const seen = new Set<number>();
   for (const r of ranges) {
     if (!Number.isInteger(r.file_page) || r.file_page < 1 || r.file_page > book.page_count) throw new ToolError(`file_page ${r.file_page} is outside ${book.id}, which has file pages 1–${book.page_count}.`);
@@ -245,12 +245,12 @@ export function pinPageLabels(c: Corpus, args: PinPageLabelsArgs, pinnedBy?: str
   }
   if (sorted[0].file_page > 1) warnings.push(`File pages 1–${sorted[0].file_page - 1} get no page_label. Pin another range for numbered front matter.`);
   const json = JSON.stringify(sorted);
-  if (existing && JSON.stringify(existing.ranges) === json && existing.sha256 === book.sha256) {
+  if (existing && !existing.unpaginated && JSON.stringify(existing.ranges) === json && existing.sha256 === book.sha256) {
     return { status: "unchanged", book_id: book.id, ranges: sorted, pinned_at: existing.pinned_at, warnings };
   }
-  c.data.prepare(`INSERT INTO page_label_pins (calibre_uuid, book_id, title, ranges, sha256, pinned_at, pinned_by) VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (calibre_uuid) DO UPDATE SET book_id = excluded.book_id, title = excluded.title, ranges = excluded.ranges, sha256 = excluded.sha256,
-      pinned_at = excluded.pinned_at, pinned_by = excluded.pinned_by`).run(resolveUuid(c.data, book.uuid), book.id, book.title, json, book.sha256, at, pinnedBy ?? null);
+  c.data.prepare(`INSERT INTO page_label_pins (calibre_uuid, book_id, title, ranges, unpaginated, sha256, pinned_at, pinned_by) VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+    ON CONFLICT (calibre_uuid) DO UPDATE SET book_id = excluded.book_id, title = excluded.title, ranges = excluded.ranges, unpaginated = excluded.unpaginated,
+      sha256 = excluded.sha256, pinned_at = excluded.pinned_at, pinned_by = excluded.pinned_by`).run(resolveUuid(c.data, book.uuid), book.id, book.title, json, book.sha256, at, pinnedBy ?? null);
   log(sorted.map((r) => `file_page ${r.file_page} = ${r.page_label}`).join("; "));
   const anchors = c.data.prepare("SELECT start_page, end_page, page_label, end_page_label FROM anchors WHERE calibre_uuid = ? COLLATE NOCASE AND status = 'verified'")
     .all(book.uuid) as { start_page: number; end_page: number; page_label: string | null; end_page_label: string | null }[];
@@ -258,9 +258,9 @@ export function pinPageLabels(c: Corpus, args: PinPageLabelsArgs, pinnedBy?: str
   const sample = [...new Set([sorted[0].file_page, ...sorted.map((r) => r.file_page), Math.min(book.page_count, sorted[0].file_page + 10), book.page_count])]
     .sort((a, b) => a - b).map((p) => ({ file_page: p, page_label: labels[p - 1] }));
   return {
-    status: existing?.ranges.length ? "replaced" : "pinned", book_id: book.id, ranges: sorted, sample,
+    status: existing && !isClear(existing) ? "replaced" : "pinned", book_id: book.id, ranges: sorted, sample,
     quotes_relabelled: relabelled,
-    note: `Applied by the next refresh, within about ten minutes: then every page_label (search, read_book, cite_passage) follows this numbering, and ${relabelled} quote${relabelled === 1 ? "" : "s"} saved from this book get${relabelled === 1 ? "s" : ""} the new printed page, as anchor changes quote-mcp follows.`,
+    note: `Verify and cite_passage use it from now on; the next refresh, within about ten minutes, applies it to every page_label (search_corpus, read_book), and ${relabelled} quote${relabelled === 1 ? "" : "s"} saved from this book get${relabelled === 1 ? "s" : ""} the new printed page, as anchor changes quote-mcp follows.`,
     warnings,
   };
 }
