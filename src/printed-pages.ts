@@ -73,15 +73,16 @@ export function applyPageLabelPins(
       if (decision) restored.push({ book, decision });
       else settle(book, pin.unpaginated ? "unpaginated" : "pinned");
     }
-    // A clear is done once every copy has the PDF's own labels back (a copy not indexed gets them when it is
-    // extracted again). Its row goes before the anchors are relabelled, so they read the book's own source;
-    // until then labelView sends no labels for the book.
+    // A clear is done once every copy has its decided labels back (a copy not indexed gets them when it is
+    // extracted again). In this order, so an interrupted refresh leaves something the next one finishes: the
+    // books' source and decision first (while the clear row stands, labelView sends no labels for the book, and
+    // the next refresh does the clear again); then the row; then the anchors, which read the book's own source
+    // once the row is gone (and which every refresh's reanchorAnchors brings up to date if this one stops first).
     if (isClear(pin) && !unrestored) {
+      const setDecision = db.prepare("UPDATE books SET label_source = ?, label_decision = ? WHERE id = ?");
+      db.transaction(() => { for (const { book, decision } of restored) setDecision.run(decision.source, JSON.stringify(storedDecision(decision)), book.id); })();
       data.prepare("DELETE FROM page_label_pins WHERE calibre_uuid = ? AND ranges = '[]' AND unpaginated = 0").run(pin.calibre_uuid);
-      for (const { book, decision } of restored) {
-        db.prepare("UPDATE books SET label_decision = ? WHERE id = ?").run(JSON.stringify(storedDecision(decision)), book.id);
-        settle(book, decision.source);
-      }
+      for (const { book, decision } of restored) settle(book, decision.source);
     }
   }
   updateLabelSources(db, data);

@@ -249,7 +249,7 @@ export function inferNumbering(
  *
  *   folios    at least 5 agree (every page, for a PDF of fewer than 5), and most folios checked agree
  *   contents  at least 3 entries agree, most entries checked agree, the agreeing headings span at least
- *             half the file (not only its front), and the folios aren't mostly against it
+ *             half the file (not only its front), and most folios checked, if any, don't disagree
  *
  * inferNumbering's own threshold (two folios, or three entries, and more for than against) is lower: below
  * this bar a numbering is still worth suggesting as a pin, after a person checks a page.
@@ -261,7 +261,8 @@ export function meetsInferredBar(n: PrintedNumbering, pageCount: number): { ok: 
   const mostly = (agree: number, checked: number) => agree * 2 > checked;
   const folioMin = Math.min(INFERRED_BAR.folios, Math.max(1, pageCount));
   if (e.folios >= folioMin && mostly(e.folios, e.folios_checked)) return { ok: true, by: "folios" };
-  const foliosAgainst = e.folios_checked >= 3 && !mostly(e.folios, e.folios_checked);
+  // Folios that mostly disagree, however few, outweigh contents: a page's own number is on the page being cited.
+  const foliosAgainst = mostly(e.folios_checked - e.folios, e.folios_checked);
   if (e.contents_entries >= INFERRED_BAR.contentsEntries && mostly(e.contents_entries, e.contents_entries_checked) && e.contents_span >= INFERRED_BAR.contentsSpan && !foliosAgainst) {
     return { ok: true, by: "contents" };
   }

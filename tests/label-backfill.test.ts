@@ -2,12 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type Anchor, anchorChanges, storeAnchor, verifyPassage } from "../src/anchors.js";
+import { type Anchor, anchorChanges, reanchorAnchors, storeAnchor, verifyPassage } from "../src/anchors.js";
 import type { Config } from "../src/config.js";
 import { openDataStore } from "../src/data.js";
 import { openDatabase } from "../src/db.js";
 import { scanLibraries } from "../src/indexer.js";
 import { formatDryRun, labelDryRun } from "../src/label-backfill.js";
+import { decideFromFile, writeDecision } from "../src/label-decision.js";
 import { fillPdfMakers } from "../src/pdf-makers.js";
 import { applyPageLabelPins, bookOutline, pinPageLabels } from "../src/printed-pages.js";
 import type { Corpus } from "../src/tools.js";
@@ -171,6 +172,34 @@ describe("label decision and backfill", () => {
       expect(bookOutline(c, "main:4").page_labels).toMatchObject({ source: "file", unpaginated_hint: true, note: expect.stringContaining("Pandoc, which made it") });
       // Below the bar: the numbering read with the margins is offered as a pin to check.
       expect(bookOutline(c, "main:9").page_labels).toMatchObject({ source: "file", inferred: { offset: 15, suggested_pin: { file_page: 16, page_label: "1" } }, note: expect.stringContaining('page_label "1"') });
+    });
+
+    it("leaves the anchors to the next refresh when the backfill stops after a book's decision", async () => {
+      // main:3 back as it was, its quote too; then only its decision written, as if the backfill stopped there.
+      c.db.prepare("UPDATE books SET label_source = 'file', label_decision = NULL WHERE id = 'main:3'").run();
+      c.db.prepare("UPDATE pages SET label = CAST(page_index + 1 AS TEXT) WHERE book_id = 'main:3'").run();
+      reanchorAnchors(c.db, c.data);
+      const since = (anchorChanges(c, "0").body as { last: number }).last;
+      writeDecision(c.db, "main:3", decideFromFile(root, { file_path: c.db.prepare("SELECT file_path FROM books WHERE id = 'main:3'").pluck().get() as string, sha256: null }, true)!.decision);
+      expect((await labelDryRun(c.db, c.data, { booksRoot: root, apply: true, bookIds: ["main:3"] })).books).toEqual([]);
+      expect(reanchorAnchors(c.db, c.data).reanchored).toBe(1);
+      const changes = (anchorChanges(c, String(since)).body as { changes: { quote_id: number; anchor: Anchor }[] }).changes;
+      expect(changes.map((ch) => [ch.quote_id, ch.anchor.label_source, ch.anchor.page_label])).toEqual([[2, "inferred", "4"]]);
+    });
+
+    it("finishes a pin clear that stopped before its row was removed, and leaves no pinned source behind", () => {
+      pinPageLabels(c, { book_id: "main:5", file_page: 1, page_label: "1" });
+      applyPageLabelPins(c.db, c.data, root);
+      expect(sourceOf(c.db, "main:5")).toBe("pinned");
+      pinPageLabels(c, { book_id: "main:5", clear: true });
+      c.data.exec("CREATE TRIGGER stop_clear BEFORE DELETE ON page_label_pins BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+      expect(() => applyPageLabelPins(c.db, c.data, root)).toThrow(/interrupted/);
+      // The book's own source is already back; while the clear row stands, no labels are sent for it.
+      expect(sourceOf(c.db, "main:5")).toBe("file");
+      c.data.exec("DROP TRIGGER stop_clear");
+      applyPageLabelPins(c.db, c.data, root);
+      expect(sourceOf(c.db, "main:5")).toBe("file");
+      expect(c.data.prepare("SELECT COUNT(*) FROM page_label_pins WHERE calibre_uuid = 'uuid-5'").pluck().get()).toBe(0);
     });
 
     it("decides again from the file when a pin is cleared", () => {

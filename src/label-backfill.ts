@@ -107,6 +107,9 @@ export async function labelDryRun(index: DB, data: DataStore, options: DryRunOpt
     if (d.detected) row.matched = d.detected.producer;
     if (d.inferred) row.inferred = d.inferred;
     if (apply) {
+      // The decision is the checkpoint: a book with one isn't taken again. Should this stop between it and the
+      // anchors (data.db), the next refresh's reanchorAnchors relabels them, as it does any anchor whose book's
+      // labels or source changed on an unchanged file.
       const pages = writeDecision(index, book.id, d);
       const anchors = d.source === "file" ? 0 : relabelAnchors(index, data, book.id);
       if (d.source !== "file") {

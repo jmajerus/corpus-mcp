@@ -190,6 +190,17 @@ describe("the bar for citing an inferred numbering", () => {
     expect(d.source).toBe("file");
   });
 
+  it("doesn't cite contents that even two folios both disagree with; one of two is no majority against", () => {
+    const entries = TITLES.slice(0, 5).map((t, i) => [t, 1 + i * 20] as [string, number]);
+    const headings = entries.map(([t, p]) => [t, p + 4] as [string, number]);
+    const against = decideBook(book(110, { contents: entries, headings, folios: [[50, "40"], [60, "50"]] }));
+    expect(against.inferred).toMatchObject({ offset: 4, evidence: { contents_entries: 5, folios: 0, folios_checked: 2 } });
+    expect(meetsInferredBar(against.inferred!, 110)).toMatchObject({ ok: false });
+    const split = decideBook(book(110, { contents: entries, headings, folios: [[50, "46"], [60, "50"]] }));
+    expect(split.inferred?.evidence).toMatchObject({ folios: 1, folios_checked: 2 });
+    expect(meetsInferredBar(split.inferred!, 110)).toEqual({ ok: true, by: "contents" });
+  });
+
   it("doesn't cite contents the folios mostly disagree with (main:163: 61 of 96 entries, 1 of 11 folios)", () => {
     // Six entries agree at offset 0 across the book, one is found three pages later; one folio agrees, four say offset 3.
     const entries = TITLES.slice(0, 7).map((t, i) => [t, 5 + i * 14] as [string, number]);
