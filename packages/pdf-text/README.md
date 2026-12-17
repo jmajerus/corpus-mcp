@@ -12,7 +12,7 @@ where text, pins, and quotes are stored is the caller's business.
 From a GitHub release (npm can't install a git subdirectory):
 
 ```bash
-npm install https://github.com/jmajerus/corpus-mcp/releases/download/pdf-text-v1.2.0/jmajerus-pdf-text-1.2.0.tgz
+npm install https://github.com/jmajerus/corpus-mcp/releases/download/pdf-text-v1.3.0/jmajerus-pdf-text-1.3.0.tgz
 ```
 
 Before a release, on the same machine: `npm install ../corpus-mcp/packages/pdf-text` (build it first with
@@ -85,9 +85,15 @@ labelToSend(d.labels[i], d.source); // null unless the source is printed numberi
 
 One order for every service: a pin (`LabelRange[]`, or `"unpaginated"`; the caller checks it was made on this
 file) → the PDF's own labels, unless they are only 1, 2, 3… (`positionsOnly`) → the numbering inferred from
-the contents and folios → a reference manager's page range that spans exactly the file's pages
+the contents and folios, when it meets the bar below → a reference manager's page range that spans exactly the file's pages
 (`zoteroPages`, papers) → unpaginated (tier 1) → the file positions (`"file"`). A reflowable document
 (`reflowable: true`) is unpaginated.
+
+An inferred numbering is cited without a pin only when it meets `INFERRED_BAR` (`meetsInferredBar`): at
+least 5 folios agree (every page, for a PDF of fewer than 5) and most folios checked agree; or at least 3
+contents entries agree, most entries checked agree, the agreeing headings span at least half the file, and
+the folios aren't mostly against it. Below the bar the source stays `"file"`, `inferred` still holds the
+numbering, and a note says to check a page and pin it.
 
 Unpaginated detection (`detectUnpaginated`, `classifyProducer`) is for a PDF with no page-label metadata
 and no numbering found:
@@ -143,6 +149,9 @@ To run a `.ts` worker under tsx, pass `execArgv: ["--import", "tsx"]` with the U
 Semver. A change to what extraction produces for the same file bumps `EXTRACTOR_VERSION` and the
 package's minor version at least.
 
+- 1.3.0: `decideLabels` cites an inferred numbering only when it meets `INFERRED_BAR` (`meetsInferredBar`);
+  inferNumbering's evidence gives `contents_span` (optional in the type, so a `PrintedNumbering`
+  built without it still compiles; the bar counts it as 0). Text is unchanged.
 - 1.2.0: `metadata` (Producer, Creator) on a PDF's `ExtractedDocument`, and `readPdfMetadata`;
   `decideLabels`, `detectUnpaginated`, `classifyProducer`, `positionsOnly`, `zoteroRange`, `LabelSource`,
   `PRINTED_SOURCES`, `labelToSend`. Text and `EXTRACTOR_VERSION` (2) are unchanged.

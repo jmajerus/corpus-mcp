@@ -36,7 +36,8 @@ export interface ExtractionOptions {
 export function extractBook(data: Uint8Array, format: BookFormat, options: ExtractionOptions = {}): ExtractedBook {
   if (options.epubParagraphs && format !== "epub") throw new Error("Source paragraph extraction is only supported for EPUB.");
   if (options.epubParagraphs === "pandoc") return extractPandocEpub(data);
-  if (options.epubParagraphs !== "source") return extractDocument(data, format, { version: EXTRACTOR_VERSION });
+  // A PDF's margins (running heads, folios) are read for the label decision (src/label-decision.ts), not stored.
+  if (options.epubParagraphs !== "source") return extractDocument(data, format, { version: EXTRACTOR_VERSION, margins: format === "pdf" });
   const doc = openDocument(data, format);
   try {
     return { reflowable: isReflowable(format), outline: flattenOutline(doc), pages: extractEpubSourcePages(data, doc) };

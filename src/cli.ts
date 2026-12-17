@@ -15,11 +15,12 @@ const USAGE = `Usage:
   corpus-mcp index [--force]   Scan the libraries and update the index
   corpus-mcp serve [--stdio]   Serve MCP over Streamable HTTP (default) or stdio
   corpus-mcp backup            Copy data.db (pinned citekeys) to the backup directory
-  corpus-mcp labels-dry-run [--json] [--limit <n>] [--book <id>]... [--yield-to <systemd unit>]
-                               Report what the shared page-label decision would change (unpaginated
-                               detection, inferred numbering) for the "file" PDFs, changing nothing: opens
-                               both databases read-only and reads each PDF again; --yield-to waits between
-                               books while that unit (corpus-refresh.service) is running
+  corpus-mcp labels-backfill [--apply] [--json] [--limit <n>] [--book <id>]... [--yield-to <systemd unit>]
+                               Decide the page labels of the "file" PDFs indexed before the refresh decided them
+                               at extraction (src/label-backfill.ts), reading each PDF again: without --apply a
+                               dry run that changes nothing (both databases read-only); with --apply, writes
+                               each decision and relabels its quotes' anchors. --yield-to waits between books
+                               while that unit (corpus-refresh.service) is running. labels-dry-run is the dry run.
   corpus-mcp publish [--sql <file>] [--status]
                                Rebuild the public catalogue snapshot (CORPUS_PUBLIC=catalogue) and ship
                                what changed to its replica in D1, as the server's drain does every 15 s;
@@ -28,7 +29,7 @@ const USAGE = `Usage:
 Environment: CORPUS_BOOKS_ROOT, CORPUS_LIBRARIES, CORPUS_EXCLUDE_TAGS, CORPUS_DB, CORPUS_DATA_DB,
 CORPUS_BACKUP_DIR, CORPUS_HOST, CORPUS_PORT, CORPUS_PUBLIC, CORPUS_PUBLIC_DB, CORPUS_PUBLIC_PORT,
 CORPUS_PUBLIC_TITLE, CORPUS_PUBLIC_URL, CORPUS_PUBLIC_COVERS, CORPUS_SITE_LINKS,
-CORPUS_PUBLISH_INTERVAL_MINUTES, CORPUS_D1_PROXY_URL, CORPUS_D1_PROXY_TOKEN, CORPUS_R2_BUCKET`;
+CORPUS_PUBLISH_INTERVAL_MINUTES, CORPUS_D1_PROXY_URL, CORPUS_D1_PROXY_TOKEN, CORPUS_R2_BUCKET, CORPUS_AUTO_UNPAGINATED`;
 
 async function main(argv: string[]): Promise<void> {
   const [command, ...flags] = argv;
@@ -47,7 +48,7 @@ async function main(argv: string[]): Promise<void> {
       if (makers.read || makers.failed) console.error(`pdf makers: ${makers.read} read, ${makers.failed} unreadable, ${makers.left} left for the next refresh`);
       // Pinned page numberings (pin_page_labels) into the index, and quote-mcp's anchors on those books; then
       // books.label_source for every book that doesn't have it yet (src/label-source.ts).
-      const labels = applyPageLabelPins(db, data, config.booksRoot);
+      const labels = applyPageLabelPins(db, data, config.booksRoot, { autoUnpaginated: config.autoUnpaginated !== false });
       if (labels.books || labels.anchors) console.error(`page labels: ${labels.pages} page(s) on ${labels.books} book(s) relabelled, ${labels.anchors} anchor(s) updated`);
       if (labels.stale.length) console.error(`page labels: pinned for another file, not applied: ${labels.stale.join(", ")}`);
       // Quotes whose book file changed are found again by their text, or marked orphaned.
@@ -66,9 +67,11 @@ async function main(argv: string[]): Promise<void> {
       if (summary.unreadableLibraries.length > 0) process.exitCode = 2;
       break;
     }
-    case "labels-dry-run": {
-      const { formatDryRun, labelDryRun } = await import("./label-dry-run.js");
+    case "labels-dry-run":
+    case "labels-backfill": {
+      const { formatDryRun, labelDryRun } = await import("./label-backfill.js");
       const { execFileSync } = await import("node:child_process");
+      const apply = command === "labels-backfill" && flags.includes("--apply");
       const value = (flag: string) => flags.flatMap((f, i) => (f === flag && flags[i + 1] ? [flags[i + 1]] : []));
       const unit = value("--yield-to")[0];
       // A oneshot unit (the refresh) is "activating" while it runs; is-active succeeds only for "active".
@@ -79,14 +82,19 @@ async function main(argv: string[]): Promise<void> {
           return false;
         }
       };
-      // Read-only, both: the dry run writes nothing. The index's schema isn't checked, so it runs against an index older than this code.
-      const index = new Database(config.dbPath, { readonly: true, fileMustExist: true });
-      const data = new Database(config.dataDbPath, { readonly: true, fileMustExist: true });
+      // A dry run opens both read-only, without checking the index's schema, so it runs against an index older
+      // than this code. The backfill writes: the index (migrated first) and data.db, waiting out the refresh's
+      // and the server's writes.
+      const index = apply ? openDatabase(config.dbPath) : new Database(config.dbPath, { readonly: true, fileMustExist: true });
+      const data = apply ? openDataStore(config.dataDbPath) : new Database(config.dataDbPath, { readonly: true, fileMustExist: true });
+      if (apply) for (const db of [index, data]) db.pragma("busy_timeout = 60000");
       const report = await labelDryRun(index, data, {
         booksRoot: config.booksRoot,
+        apply,
+        autoUnpaginated: config.autoUnpaginated !== false,
         bookIds: value("--book").length ? value("--book") : undefined,
         limit: value("--limit")[0] ? Number(value("--limit")[0]) : undefined,
-        log: (m) => console.error(m),
+        log: (m: string) => console.error(m),
         beforeBook: unit ? async () => {
           if (!active()) return;
           console.error(`${unit} is running; waiting`);

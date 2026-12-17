@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  type LabelPage, classifyProducer, decideLabels, detectUnpaginated, extractDocument, labelToSend, positionsOnly, readPdfMetadata,
+  type LabelPage, classifyProducer, decideLabels, detectUnpaginated, extractDocument, labelToSend, meetsInferredBar, positionsOnly, readPdfMetadata,
 } from "@jmajerus/pdf-text";
 import { makePdf } from "./fixtures.js";
 
@@ -130,5 +130,92 @@ describe("decideLabels", () => {
     expect(labelToSend("12", "inferred")).toBe("12");
     expect(labelToSend("12", "file")).toBeNull();
     expect(labelToSend("12", null)).toBeNull();
+  });
+});
+
+describe("the bar for citing an inferred numbering", () => {
+  const TITLES = ["Harbour Lights", "Northern Tides", "Gathering Storms", "Quiet Waters", "Shoreline Watch", "Tangled Nets", "Rocky Headlands", "Sunken Wrecks"];
+  /** A book of n pages; contents on file page 2 listing [title, printed page] entries; headings placed at file page = printed + offset. */
+  function book(n: number, o: {
+    contents?: [string, number][]; headings?: [string, number][]; folios?: [number, string][];
+  }): LabelPage[] {
+    const pages: LabelPage[] = Array.from({ length: n }, (_, i) => ({ page_index: i, label: String(i + 1), text: `Plain body text on file page ${i + 1}, nothing numbered here.`, margins: [] }));
+    if (o.contents) pages[1].text = ["Contents", ...o.contents.map(([t, p]) => `${t} . . . . . . .${p}`)].join("\n");
+    for (const [t, filePage] of o.headings ?? []) pages[filePage - 1].text = `${t}\n\nThe chapter's first paragraph, about ${t.toLowerCase()}.`;
+    for (const [filePage, folio] of o.folios ?? []) pages[filePage - 1].margins = [`Running head ${folio}`];
+    return pages;
+  }
+  const decideBook = (pages: LabelPage[]) => decideLabels(pages, { metadata: { producer: "Adobe PDF Library 15.0", creator: null } });
+
+  it("cites a numbering most folios agree on, five or more (main:1535, 1346 of 1346)", () => {
+    const pages = book(30, { folios: [10, 11, 12, 13, 14, 15].map((p) => [p, String(p - 10)] as [number, string]) });
+    const d = decideBook(pages);
+    expect(d.inferred?.evidence).toMatchObject({ folios: 6, folios_checked: 6 });
+    expect(meetsInferredBar(d.inferred!, 30)).toEqual({ ok: true, by: "folios" });
+    expect(d).toMatchObject({ source: "inferred", labels: expect.arrayContaining(["1", "20"]) });
+  });
+
+  it("doesn't cite two folios of three (main:51 and main:686), but keeps them to suggest as a pin", () => {
+    const pages = book(40, { folios: [[20, "5"], [21, "6"], [30, "35"]] });
+    const d = decideBook(pages);
+    expect(d.inferred).toMatchObject({ offset: 15, evidence: { folios: 2, folios_checked: 3 }, suggested_pin: { file_page: 16, page_label: "1" } });
+    expect(meetsInferredBar(d.inferred!, 40)).toMatchObject({ ok: false, reason: expect.stringContaining("2 of 3 folios agree") });
+    expect(d.source).toBe("file");
+    expect(d.labels[19]).toBe("20");
+    expect(d.notes.join(" ")).toMatch(/file_page 16 = "1".*isn't cited without a pin/);
+    // A numbering, even a weak one, means it may print page numbers: no unpaginated detection either.
+    expect(d.detected).toBeNull();
+  });
+
+  it("asks for every page's folio in a PDF shorter than five pages", () => {
+    const short = book(4, { folios: [[1, "47"], [2, "48"], [3, "49"], [4, "50"]] });
+    const d = decideLabels(short, { offsets: { min: -9999, max: 40 } });
+    expect(d).toMatchObject({ source: "inferred", labels: ["47", "48", "49", "50"] });
+  });
+
+  it("cites a numbering most contents entries agree on when their headings span the book (main:1567, contents only)", () => {
+    const entries = TITLES.slice(0, 5).map((t, i) => [t, 1 + i * 20] as [string, number]);
+    const pages = book(110, { contents: entries, headings: entries.map(([t, p]) => [t, p + 4] as [string, number]) });
+    const d = decideBook(pages);
+    expect(d.inferred?.evidence).toMatchObject({ contents_entries: 5, contents_entries_checked: 5, folios_checked: 0, contents_span: 0.74 });
+    expect(meetsInferredBar(d.inferred!, 110)).toEqual({ ok: true, by: "contents" });
+    expect(d.source).toBe("inferred");
+  });
+
+  it("doesn't cite contents that agree only at the front of the book", () => {
+    const entries = TITLES.slice(0, 4).map((t, i) => [t, 1 + i * 3] as [string, number]);
+    const pages = book(100, { contents: entries, headings: entries.map(([t, p]) => [t, p + 4] as [string, number]) });
+    const d = decideBook(pages);
+    expect(d.inferred?.evidence.contents_span).toBeLessThan(0.5);
+    expect(d.source).toBe("file");
+  });
+
+  it("doesn't cite contents that even two folios both disagree with; one of two is no majority against", () => {
+    const entries = TITLES.slice(0, 5).map((t, i) => [t, 1 + i * 20] as [string, number]);
+    const headings = entries.map(([t, p]) => [t, p + 4] as [string, number]);
+    const against = decideBook(book(110, { contents: entries, headings, folios: [[50, "40"], [60, "50"]] }));
+    expect(against.inferred).toMatchObject({ offset: 4, evidence: { contents_entries: 5, folios: 0, folios_checked: 2 } });
+    expect(meetsInferredBar(against.inferred!, 110)).toMatchObject({ ok: false });
+    const split = decideBook(book(110, { contents: entries, headings, folios: [[50, "46"], [60, "50"]] }));
+    expect(split.inferred?.evidence).toMatchObject({ folios: 1, folios_checked: 2 });
+    expect(meetsInferredBar(split.inferred!, 110)).toEqual({ ok: true, by: "contents" });
+  });
+
+  it("counts a numbering without contents_span (built before 1.3.0) as spanning nothing", () => {
+    const evidence = { contents_entries: 5, contents_entries_checked: 5, folios: 0, folios_checked: 0 };
+    const n = { offset: 4, evidence, suggested_pin: { file_page: 5, page_label: "1" } };
+    expect(meetsInferredBar(n, 110)).toMatchObject({ ok: false, reason: expect.stringContaining("spanning 0%") });
+    expect(meetsInferredBar({ ...n, evidence: { ...evidence, folios: 5, folios_checked: 5 } }, 110)).toEqual({ ok: true, by: "folios" });
+  });
+
+  it("doesn't cite contents the folios mostly disagree with (main:163: 61 of 96 entries, 1 of 11 folios)", () => {
+    // Six entries agree at offset 0 across the book, one is found three pages later; one folio agrees, four say offset 3.
+    const entries = TITLES.slice(0, 7).map((t, i) => [t, 5 + i * 14] as [string, number]);
+    const headings = entries.map(([t, p], i) => [t, i === 6 ? p + 3 : p] as [string, number]);
+    const folios: [number, string][] = [[50, "50"], [60, "57"], [61, "58"], [62, "59"], [63, "60"]];
+    const d = decideBook(book(100, { contents: entries, headings, folios }));
+    expect(d.inferred).toMatchObject({ offset: 0, evidence: { contents_entries: 6, contents_entries_checked: 7, folios: 1, folios_checked: 5 } });
+    expect(meetsInferredBar(d.inferred!, 100)).toMatchObject({ ok: false });
+    expect(d.source).toBe("file");
   });
 });

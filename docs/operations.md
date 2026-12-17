@@ -151,25 +151,32 @@ Each refresh also records what made each PDF (`books.pdf_producer` and
 `pdf_creator`, from the PDF's document info; `''` when it names none), for PDFs
 indexed before the index kept them: up to a minute's worth of files per refresh
 until all are read ([src/pdf-makers.ts](../src/pdf-makers.ts)). A newly extracted
-PDF gets them from its extraction. Nothing reads them yet.
+PDF gets them from its extraction. Unpaginated detection reads them when the PDF
+is extracted.
 
-`corpus-mcp labels-dry-run` reports what pdf-text's shared label decision would
-change for the `file` PDFs if the refresh adopted it (Phase 3 of the brief), and
-changes nothing: which PDFs a converter made and would be marked `unpaginated`
-(tier 1), grouped by converter and maker; which would get an `inferred`
-numbering, at offset 0 (the labels stay) or not (every label moves); and the
-quotes saved on each, which quote-mcp relabels when a book's `label_source`
-changes. It opens both databases read-only and reads every `file` PDF again,
-with its running heads and folios, so run it gently on the server, as the
-service user:
+A PDF's page labels are decided when it is extracted (see
+[Printed pages](tools.md#printed-pages)). `corpus-mcp labels-backfill` decides
+them for the PDFs indexed before that: those still `file` with no
+`books.label_decision`. It reads each PDF again with its running heads and folios.
+Without `--apply` it is a dry run that changes nothing (both databases opened
+read-only): which PDFs a converter made and would be marked `unpaginated`, by
+converter and maker; which would get an `inferred` numbering, at offset 0 (the
+labels stay) or not (every label moves); which have a numbering too weak to cite
+(they stay `file`); and the quotes saved on each, which quote-mcp relabels when a
+book's `label_source` changes. With `--apply` it writes each decision as it goes
+and relabels the book's anchors (each a `reanchored` change); a book that stays
+`file` gets its `label_decision`, so a second run picks up where the first
+stopped. Run it gently on the server, as the service user, the dry run first:
 
 ```bash
 cd /opt/corpus-mcp/current && set -a && . /etc/corpus-mcp/env && set +a
-runuser -u corpus -- nice -n 19 ionice -c3 node dist/cli.js labels-dry-run --yield-to corpus-refresh.service > /tmp/labels-dry-run.txt
+runuser -u corpus -- nice -n 19 ionice -c3 node dist/cli.js labels-backfill --yield-to corpus-refresh.service > /tmp/labels-dry-run.txt
+runuser -u corpus -- nice -n 19 ionice -c3 node dist/cli.js labels-backfill --apply --yield-to corpus-refresh.service > /tmp/labels-backfill.txt
 ```
 
 `--yield-to` waits between books while the refresh runs; `--json` gives the
-whole report, `--book <id>` and `--limit <n>` a part of it.
+whole report, `--book <id>` and `--limit <n>` a part of it. `labels-dry-run` is
+the dry run under its Phase 2 name.
 
 ## Calibre jobs
 

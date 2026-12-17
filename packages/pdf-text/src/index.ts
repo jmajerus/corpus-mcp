@@ -6,7 +6,7 @@ export { chunkPage } from "./chunk.js";
 export {
   type DecideLabelsOptions, type InferOptions, type LabelDecision, type LabelPage, type LabelPin, type LabelRange, type LabelSource,
   type PrintedContentsEntry, type PrintedNumbering, type ProducerInfo, type TextQuality,
-  PRINTED_SOURCES, classifyProducer, decideLabels, detectUnpaginated, inferNumbering, labelStyle, labelToSend, pinnedLabels,
+  INFERRED_BAR, PRINTED_SOURCES, classifyProducer, decideLabels, detectUnpaginated, inferNumbering, labelStyle, labelToSend, meetsInferredBar, pinnedLabels,
   positionsOnly, printedContents, textQuality, zoteroRange,
 } from "./page-labels.js";
 export {
