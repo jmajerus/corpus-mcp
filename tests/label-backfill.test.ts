@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -200,6 +201,29 @@ describe("label decision and backfill", () => {
       applyPageLabelPins(c.db, c.data, root);
       expect(sourceOf(c.db, "main:5")).toBe("file");
       expect(c.data.prepare("SELECT COUNT(*) FROM page_label_pins WHERE calibre_uuid = 'uuid-5'").pluck().get()).toBe(0);
+    });
+
+    it("leaves a pin clear for a later refresh when the file can't be extracted, and goes on with the refresh", () => {
+      pinPageLabels(c, { book_id: "main:4", file_page: 1, page_label: "1" });
+      applyPageLabelPins(c.db, c.data, root);
+      pinPageLabels(c, { book_id: "main:4", clear: true });
+      // A malformed PDF that is the one indexed (its sha256 matches), so the extraction itself fails.
+      const file = path.join(root, c.db.prepare("SELECT file_path FROM books WHERE id = 'main:4'").pluck().get() as string);
+      const original = fs.readFileSync(file);
+      const broken = Buffer.from("%PDF-1.7\nnot a PDF at all");
+      const sha = c.db.prepare("SELECT sha256 FROM books WHERE id = 'main:4'").pluck().get();
+      fs.writeFileSync(file, broken);
+      c.db.prepare("UPDATE books SET sha256 = ? WHERE id = 'main:4'").run(createHash("sha256").update(broken).digest("hex"));
+      try {
+        expect(() => applyPageLabelPins(c.db, c.data, root)).not.toThrow();
+        expect(c.data.prepare("SELECT COUNT(*) FROM page_label_pins WHERE calibre_uuid = 'uuid-4'").pluck().get()).toBe(1);
+      } finally {
+        fs.writeFileSync(file, original);
+        c.db.prepare("UPDATE books SET sha256 = ? WHERE id = 'main:4'").run(sha);
+      }
+      applyPageLabelPins(c.db, c.data, root);
+      expect(c.data.prepare("SELECT COUNT(*) FROM page_label_pins WHERE calibre_uuid = 'uuid-4'").pluck().get()).toBe(0);
+      expect(sourceOf(c.db, "main:4")).toBe("file");
     });
 
     it("decides again from the file when a pin is cleared", () => {

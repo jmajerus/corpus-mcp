@@ -150,7 +150,8 @@ Semver. A change to what extraction produces for the same file bumps `EXTRACTOR_
 package's minor version at least.
 
 - 1.3.0: `decideLabels` cites an inferred numbering only when it meets `INFERRED_BAR` (`meetsInferredBar`);
-  inferNumbering's evidence gives `contents_span`. Text is unchanged.
+  inferNumbering's evidence gives `contents_span` (optional in the type, so a `PrintedNumbering`
+  built without it still compiles; the bar counts it as 0). Text is unchanged.
 - 1.2.0: `metadata` (Producer, Creator) on a PDF's `ExtractedDocument`, and `readPdfMetadata`;
   `decideLabels`, `detectUnpaginated`, `classifyProducer`, `positionsOnly`, `zoteroRange`, `LabelSource`,
   `PRINTED_SOURCES`, `labelToSend`. Text and `EXTRACTOR_VERSION` (2) are unchanged.

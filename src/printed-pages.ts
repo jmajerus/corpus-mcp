@@ -58,7 +58,8 @@ export function applyPageLabelPins(
       if (pin.unpaginated) wanted = Array.from({ length: book.page_count }, () => null);
       else if (pin.ranges.length) wanted = pinnedLabels(pin.ranges, book.page_count);
       else {
-        decision = decideFromFile(booksRoot, book, autoUnpaginated)?.decision ?? null;
+        // A file that can't be read or extracted leaves the clear for a later refresh, rather than stopping this one.
+        try { decision = decideFromFile(booksRoot, book, autoUnpaginated)?.decision ?? null; } catch { decision = null; }
         if (!decision) { unrestored = true; continue; }
         wanted = decision.labels;
       }

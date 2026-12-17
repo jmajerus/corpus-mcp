@@ -155,8 +155,11 @@ export interface PrintedNumbering {
   offset: number;
   evidence: {
     contents_entries: number; contents_entries_checked: number; folios: number; folios_checked: number;
-    /** How much of the file the agreeing contents entries span, first to last heading: 0 to 1. */
-    contents_span: number;
+    /**
+     * How much of the file the agreeing contents entries span, first to last heading: 0 to 1. Optional
+     * because it came in 1.3.0: meetsInferredBar counts a numbering without it as spanning nothing.
+     */
+    contents_span?: number;
   };
   /** The pin that would apply it (pin_page_labels). */
   suggested_pin: { file_page: number; page_label: string };
@@ -258,17 +261,18 @@ export const INFERRED_BAR = { folios: 5, contentsEntries: 3, contentsSpan: 0.5 }
 
 export function meetsInferredBar(n: PrintedNumbering, pageCount: number): { ok: boolean; by?: "folios" | "contents"; reason?: string } {
   const e = n.evidence;
+  const span = e.contents_span ?? 0;
   const mostly = (agree: number, checked: number) => agree * 2 > checked;
   const folioMin = Math.min(INFERRED_BAR.folios, Math.max(1, pageCount));
   if (e.folios >= folioMin && mostly(e.folios, e.folios_checked)) return { ok: true, by: "folios" };
   // Folios that mostly disagree, however few, outweigh contents: a page's own number is on the page being cited.
   const foliosAgainst = mostly(e.folios_checked - e.folios, e.folios_checked);
-  if (e.contents_entries >= INFERRED_BAR.contentsEntries && mostly(e.contents_entries, e.contents_entries_checked) && e.contents_span >= INFERRED_BAR.contentsSpan && !foliosAgainst) {
+  if (e.contents_entries >= INFERRED_BAR.contentsEntries && mostly(e.contents_entries, e.contents_entries_checked) && span >= INFERRED_BAR.contentsSpan && !foliosAgainst) {
     return { ok: true, by: "contents" };
   }
   const why: string[] = [];
   if (e.folios_checked) why.push(`${e.folios} of ${e.folios_checked} folios agree`);
-  if (e.contents_entries_checked) why.push(`${e.contents_entries} of ${e.contents_entries_checked} contents entries agree, spanning ${Math.round(e.contents_span * 100)}% of the file`);
+  if (e.contents_entries_checked) why.push(`${e.contents_entries} of ${e.contents_entries_checked} contents entries agree, spanning ${Math.round(span * 100)}% of the file`);
   return { ok: false, reason: `too little agreement to cite without a pin: ${why.join("; ") || "no evidence"}` };
 }
 

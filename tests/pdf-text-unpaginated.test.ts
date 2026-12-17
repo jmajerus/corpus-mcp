@@ -201,6 +201,13 @@ describe("the bar for citing an inferred numbering", () => {
     expect(meetsInferredBar(split.inferred!, 110)).toEqual({ ok: true, by: "contents" });
   });
 
+  it("counts a numbering without contents_span (built before 1.3.0) as spanning nothing", () => {
+    const evidence = { contents_entries: 5, contents_entries_checked: 5, folios: 0, folios_checked: 0 };
+    const n = { offset: 4, evidence, suggested_pin: { file_page: 5, page_label: "1" } };
+    expect(meetsInferredBar(n, 110)).toMatchObject({ ok: false, reason: expect.stringContaining("spanning 0%") });
+    expect(meetsInferredBar({ ...n, evidence: { ...evidence, folios: 5, folios_checked: 5 } }, 110)).toEqual({ ok: true, by: "folios" });
+  });
+
   it("doesn't cite contents the folios mostly disagree with (main:163: 61 of 96 entries, 1 of 11 folios)", () => {
     // Six entries agree at offset 0 across the book, one is found three pages later; one folio agrees, four say offset 3.
     const entries = TITLES.slice(0, 7).map((t, i) => [t, 5 + i * 14] as [string, number]);
