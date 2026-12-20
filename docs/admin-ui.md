@@ -180,6 +180,11 @@ The **Zotero** row shows the matched Zotero item, and how it matched. When a
 Zotero item only *looks* like this book, press **This book** to link it (which pins
 its citekey if the book has none) or **Not this book** to dismiss it.
 
+**Authors and editors.** Calibre lists an edited volume's editors among its
+authors. Tick the names that edited the book: the heading marks them "(ed.)", and
+`cite_passage` gives them as CSL and BibTeX `editor`. This changes only data.db,
+not Calibre, and is logged as **Editors marked**.
+
 The other cards show shelves and non-vocabulary tags (⚠ marks tags the cleanup
 job would remove), ISBNs (including ones printed in the book), the publication year and the title
 page (the years, authors, and title the book prints, where each was found), the file, and the
@@ -400,7 +405,19 @@ Calibre:
      displays the side-by-side **Compare contents** table; you can explicitly select
      **Add as separate book (another edition)** if it is a distinct edition to keep.
    - **No match:** defaults to **Add as new book**, with editable title, authors,
-     publication year, tags, and a live generated citekey preview.
+     editors, publication year, tags, and a live generated citekey preview.
+     Editors are added to Calibre as authors (Calibre has no other place for
+     them), and their role is kept in data.db, so citations name them as editors.
+     An EPUB that marks its editors (`opf:role="edt"`, or an EPUB 3 `refines`
+     role) fills the Editors field itself.
+   - **ISBN lookup:** a file with an ISBN is looked up in Crossref and Open Library
+     in the background. Only empty fields are filled: authors and editors, the
+     year, and a title that was only guessed from the file name. When the file
+     names its own authors and Crossref says some of them edited the book, they
+     are moved to Editors. The card says what was filled and from where, so it can
+     be checked. Answers are kept in data.db; one source failing is retried after
+     ten minutes, and an ISBN neither knows after thirty days. Preview waits for a
+     lookup in progress. Set `CORPUS_ISBN_LOOKUP=off` to turn lookups off.
    - **Cover:** a new book whose first page is a plain title page is looked up in the
      Open Textbook Library in the background, the same way as the covers job. An image
      saved next to the file in the intake folder whose name includes the title (such as

@@ -2,6 +2,7 @@ import { zoteroItemLink, zoteroMatch, zoteroSynced } from "./zotero.js";
 import type { Config } from "./config.js";
 import { allPinned, pinnedByUuid, queryChanges } from "./data.js";
 import { validIsbn } from "./isbn.js";
+import { bookEditors } from "./creator-roles.js";
 import { mangledTitle } from "./titlepage.js";
 import { categoryDiff } from "./tagging.js";
 import {
@@ -128,7 +129,7 @@ export function adminBook(c: Corpus, config: Config, id: string) {
     },
     metadata_writable: b.library === config.shelvesLibrary && b.uuid !== null,
     book_id: b.id, library: b.library, calibre_id: b.calibre_id, uuid: b.uuid, title: b.title, authors: JSON.parse(b.authors) as string[],
-    author_sorts: JSON.parse(b.author_sorts) as string[], publisher: b.publisher, year: b.year, language: b.language,
+    author_sorts: JSON.parse(b.author_sorts) as string[], editors: bookEditors(c.data, b.uuid, JSON.parse(b.authors) as string[]), publisher: b.publisher, year: b.year, language: b.language,
     description: b.description, status: b.status, error: b.error,
     file: { format: b.format, path: b.file_path, size: b.file_size, sha256: b.sha256, pages: b.page_count, page_kind: b.reflowable === null ? null : b.reflowable ? "location" : "pdf_page", text_chars: b.text_chars },
     same_file_as: b.sha256 ? c.db.prepare("SELECT id FROM books WHERE sha256 = ? AND id != ?").pluck().all(b.sha256, b.id) : [],

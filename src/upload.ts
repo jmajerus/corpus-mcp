@@ -9,7 +9,9 @@ import type { Config } from "./config.js";
 import { type CoverQuery, coverSha256, findCover } from "./covers.js";
 import { type BookContents, type ContentProfile, contentFindings, contentProfile, isPending } from "./duplicate-contents.js";
 import { type DuplicateBook, GREYSCALE_COVER, candidateBooks, coverColour, doiKey, identifierKey, normal, normalAuthorsKey, sizeWarnings, unrelatedBooks } from "./duplicates.js";
+import { editorsAmong } from "./creator-roles.js";
 import { findPrintedIsbns, isbn13, ownPrintedIsbns, validIsbn } from "./isbn.js";
+import { type IsbnRecord, lookUpIsbns } from "./isbn-lookup.js";
 import { mangledTitle, personName, scanTitlePage } from "./titlepage.js";
 import { type Corpus, ToolError } from "./tools.js";
 import { findPrintedYears, printedYear } from "./years.js";
@@ -87,6 +89,8 @@ export interface ExtractedUploadMetadata {
   identifiers: Record<string, string>;
   printed_isbns: string[];
   metadata_source: "embedded" | "titlepage" | "filename";
+  /** The names in authors the file marks as editors (an EPUB's opf:role or refines role "edt"). */
+  editors?: string[];
   author_order_aligned?: boolean;
   /** The UPLOAD_METADATA_SCAN this was read with; older records are read again (evaluateStagedUpload). */
   metadata_scan?: number;
@@ -94,7 +98,10 @@ export interface ExtractedUploadMetadata {
 
 export interface StagedUploadDraft {
   title: string;
+  /** Calibre's author list: the book's authors, then its editors. */
   authors: string[];
+  /** The names in authors that are editors; kept in data.db when the book is added (src/creator-roles.ts). Unset until something says. */
+  editors?: string[];
   year: number | null;
   tags: string[];
   action?: UploadAction;
@@ -102,6 +109,19 @@ export interface StagedUploadDraft {
   target_book_id?: string | null;
   /** False when the person unticked the cover found for this book (StagedCover). */
   use_cover?: boolean;
+}
+
+/**
+ * What Crossref and Open Library said about a staged file's ISBN (src/isbn-lookup.ts), and which draft
+ * fields it filled. `key` is the ISBNs it was looked up with.
+ */
+export interface StagedIsbnLookup {
+  key: string;
+  checked_at: string;
+  found: IsbnRecord | null;
+  /** The draft fields the lookup filled because they were empty: title, authors, editors, year. */
+  filled: string[];
+  error?: string;
 }
 
 /** Bump when cover finding changes, so staged files are looked at again. */
@@ -147,6 +167,7 @@ export interface StagedUploadRecord {
   /** The intake folder the file was staged from, where a cover image saved beside it is looked for. */
   source_dir?: string;
   cover?: StagedCover;
+  isbn_lookup?: StagedIsbnLookup;
   source?: StagedSource;
 }
 
@@ -396,6 +417,20 @@ function textValue(node: unknown): string {
   return "";
 }
 
+/**
+ * The names an OPF's metadata marks as editors (MARC relator "edt"): an EPUB 2 opf:role attribute on a
+ * creator or contributor, or an EPUB 3 <meta refines="#id" property="role">.
+ */
+function epubEditors(meta: Record<string, unknown>): string[] {
+  const refined = new Set([meta.meta].flat().filter(Boolean)
+    .filter((m) => (m as Record<string, unknown>)["@_property"] === "role" && textValue(m).toLowerCase() === "edt")
+    .map((m) => String((m as Record<string, unknown>)["@_refines"] ?? "").replace(/^#/, "")));
+  const nodes = [meta.creator, meta.contributor].flat().filter(Boolean) as Record<string, unknown>[];
+  return cleanAuthorList(nodes
+    .filter((n) => typeof n === "object" && (String(n["@_role"] ?? "").toLowerCase() === "edt" || refined.has(String(n["@_id"] ?? ""))))
+    .map(textValue).filter(Boolean));
+}
+
 function recordIdentifier(identifiers: Record<string, string>, scheme: string, rawValue: string): void {
   const val = rawValue.trim();
   if (!val) return;
@@ -420,9 +455,10 @@ function recordIdentifier(identifiers: Record<string, string>, scheme: string, r
 /**
  * Bump when reading a file's metadata improves, so staged files are read again: 1, printed ISBNs without
  * adverts (ownPrintedIsbns); 2, 20 front pages of a PDF and names under the title (scanTitlePage); 3, the
- * printed title for one from a file name, and "About the author" names only where a paragraph starts.
+ * printed title for one from a file name, and "About the author" names only where a paragraph starts; 4,
+ * an EPUB's editors (creators and contributors with the role "edt").
  */
-const UPLOAD_METADATA_SCAN = 3;
+const UPLOAD_METADATA_SCAN = 4;
 
 /** The front pages of a PDF read for its metadata, as many as the indexer reads for a library book. */
 const PDF_FRONT_PAGES = 20;
@@ -465,9 +501,13 @@ export function extractUploadMetadata(data: Buffer, ext: UploadExtension, filena
           out.metadata_source = "embedded";
         }
         const creators = cleanAuthorList([meta.creator].flat().map(textValue).filter(Boolean));
-        if (creators.length) {
-          out.authors = creators;
+        // An edited volume may name its editors only as contributors.
+        const edited = epubEditors(meta);
+        if (creators.length || edited.length) {
+          out.authors = creators.length ? creators : edited;
           out.metadata_source = "embedded";
+          const editors = editorsAmong(out.authors, edited);
+          if (editors.length) out.editors = editors;
         }
         const dates = [meta.date].flat().map(textValue).map(parseYear).filter((y): y is number => y !== null);
         if (dates.length) out.year = dates[0];
@@ -720,6 +760,117 @@ async function lookUpCover(config: Config, rec: StagedUploadRecord, key: string)
   saveStagedRecord(dir, current);
 }
 
+const isbnLookups = new Map<string, Promise<void>>();
+/** A lookup that failed is tried again after this long. */
+const ISBN_RETRY_MS = 10 * 60_000;
+
+/** The ISBNs a staged file is looked up by: its own, then those printed in it. */
+function lookupIsbns(rec: StagedUploadRecord): string[] {
+  return [...new Set([rec.extracted.identifiers.isbn, ...rec.extracted.printed_isbns].filter((i): i is string => !!i))];
+}
+
+/** Whether the draft's title is still the guess made from the file name. */
+function titleGuessed(rec: StagedUploadRecord): boolean {
+  return rec.extracted.metadata_source === "filename" && rec.draft.title === rec.extracted.title;
+}
+
+/**
+ * The ISBN lookup for a staged file: "pending" while it runs in the background, null when there is
+ * nothing to look up (lookups off, a damaged file, no ISBN).
+ */
+function stagedIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord): StagedIsbnLookup | "pending" | null {
+  if (!config.isbnLookup || rec.problem) return null;
+  const isbns = lookupIsbns(rec);
+  if (!isbns.length) return null;
+  const key = JSON.stringify(isbns);
+  const done = rec.isbn_lookup;
+  if (done?.key === key && !(done.error && Date.now() - Date.parse(done.checked_at) > ISBN_RETRY_MS)) return done;
+  const job = `${rec.id}|${key}`;
+  if (!isbnLookups.has(job)) isbnLookups.set(job, runIsbnLookup(c, config, rec, isbns, key).finally(() => isbnLookups.delete(job)));
+  return "pending";
+}
+
+/** Waits for every ISBN lookup running now; for tests and the CLI. */
+export async function stagedLookupsSettled(): Promise<void> {
+  while (isbnLookups.size) await Promise.allSettled([...isbnLookups.values()]);
+}
+
+/**
+ * Fills a draft's empty fields from what the catalogues say: never a field that has a value, so neither
+ * the file's own metadata nor anything a person typed is replaced. Returns the fields filled.
+ */
+export function fillFromLookup(rec: StagedUploadRecord, found: IsbnRecord): string[] {
+  const filled: string[] = [];
+  const names = cleanAuthorList([...found.authors, ...found.editors]);
+  if (!rec.draft.authors.length && names.length) {
+    rec.draft.authors = names;
+    filled.push("authors");
+    const editors = editorsAmong(names, found.editors);
+    if (editors.length) {
+      rec.draft.editors = editors;
+      filled.push("editors");
+    }
+  } else if (rec.draft.editors === undefined && found.editors.length) {
+    // Names the file gives as authors that the catalogue says edited the book.
+    const editors = editorsAmong(rec.draft.authors, found.editors);
+    if (editors.length) {
+      rec.draft.editors = editors;
+      filled.push("editors");
+    }
+  }
+  if (rec.draft.year === null && found.year) {
+    rec.draft.year = found.year;
+    filled.push("year");
+  }
+  if (titleGuessed(rec) && found.title) {
+    rec.draft.title = found.title;
+    filled.push("title");
+  }
+  return filled;
+}
+
+async function runIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord, isbns: string[], key: string): Promise<void> {
+  let found: IsbnRecord | null = null, error: string | undefined;
+  try {
+    found = await lookUpIsbns(c.data, isbns);
+  } catch (e) {
+    error = (e as Error).message;
+  }
+  const dir = uploadDir(config);
+  const current = readStagedRecords(dir).find(r => r.id === rec.id);
+  if (!current || current.sha256 !== rec.sha256 || JSON.stringify(lookupIsbns(current)) !== key) return;
+  // A retry after a failure fills only what is still empty, like the first try.
+  const filled = found ? fillFromLookup(current, found) : [];
+  // A partial answer (one source failed) fills what it can, and is asked again after a while like a failure.
+  error ??= found?.incomplete;
+  current.isbn_lookup = {
+    key, checked_at: new Date().toISOString(), found,
+    filled: [...new Set([...(current.isbn_lookup?.key === key ? current.isbn_lookup.filled : []), ...filled])],
+    ...(error ? { error } : {}),
+  };
+  saveStagedRecord(dir, current);
+}
+
+/** What the upload page shows about a staged file's ISBN lookup. */
+function isbnLookupView(c: Corpus, config: Config, rec: StagedUploadRecord) {
+  const lookup = stagedIsbnLookup(c, config, rec);
+  if (lookup === null) return { status: "none" as const };
+  if (lookup === "pending") return { status: "pending" as const };
+  if (!lookup.found && lookup.error) return { status: "error" as const, error: lookup.error, filled: lookup.filled };
+  if (!lookup.found) return { status: "not_found" as const, filled: lookup.filled };
+  const f = lookup.found;
+  return {
+    status: "found" as const, source: f.source, isbn: f.isbn, filled: lookup.filled, ...(lookup.error ? { error: lookup.error } : {}),
+    found: { title: f.title, authors: f.authors, editors: f.editors, year: f.year, publisher: f.publisher },
+  };
+}
+
+/** The names a staged file's Calibre record gets as editors: those still among its authors. */
+export function stagedEditors(config: Config, id: string): string[] {
+  const rec = readStagedRecords(uploadDir(config)).find(r => r.id === id);
+  return rec ? editorsAmong(rec.draft.authors, rec.draft.editors ?? []) : [];
+}
+
 /** A staged file's found cover, for the upload page. */
 export function stagedCoverFile(config: Config, id: string): { file: string; type: string } | null {
   const rec = readStagedRecords(uploadDir(config)).find(r => r.id === id);
@@ -782,9 +933,11 @@ export function stageUpload(c: Corpus, config: Config, filename: string, data: B
     ...(existing?.cover && existing.ext === ext ? { cover: existing.cover } : {}),
     ...(source ? { source } : {}),
     extracted,
+    ...(existing?.isbn_lookup ? { isbn_lookup: existing.isbn_lookup } : {}),
     draft: existing?.draft ?? {
       title: opts.draft?.title || extracted.title,
       authors: opts.draft?.authors.length ? cleanAuthorList(opts.draft.authors) : extracted.authors,
+      ...(!opts.draft?.authors.length && extracted.editors?.length ? { editors: extracted.editors } : {}),
       year: opts.draft?.year ?? extracted.year,
       tags: [],
     },
@@ -796,6 +949,8 @@ export function stageUpload(c: Corpus, config: Config, filename: string, data: B
 export function updateStagedUpload(c: Corpus, config: Config, id: string, patch: {
   title?: unknown;
   authors?: unknown;
+  /** The names in authors (after this patch) that are editors. */
+  editors?: unknown;
   year?: unknown;
   tags?: unknown;
   action?: unknown;
@@ -820,6 +975,13 @@ export function updateStagedUpload(c: Corpus, config: Config, id: string, patch:
       throw new ToolError("Enter each author separately; within one name, use ‘and’ instead of Calibre’s reserved & separator.");
     }
     rec.draft.authors = cleaned;
+    if (rec.draft.editors) rec.draft.editors = editorsAmong(cleaned, rec.draft.editors);
+  }
+  if (patch.editors !== undefined) {
+    if (!Array.isArray(patch.editors) || patch.editors.some(a => typeof a !== "string")) {
+      throw new ToolError("Send editors as an array of names.");
+    }
+    rec.draft.editors = editorsAmong(rec.draft.authors, patch.editors as string[]);
   }
   if (patch.year !== undefined) {
     if (patch.year !== null && (!Number.isInteger(patch.year) || (patch.year as number) < 1001 || (patch.year as number) > 9999)) {
@@ -984,7 +1146,10 @@ export function evaluateStagedUpload(c: Corpus, config: Config, rec: StagedUploa
     const fresh = extractUploadMetadata(fs.readFileSync(binPath), rec.ext, rec.filename, rec.problem);
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     if (same(rec.draft.title, rec.extracted.title)) rec.draft.title = fresh.title;
-    if (same(rec.draft.authors, rec.extracted.authors)) rec.draft.authors = fresh.authors;
+    if (same(rec.draft.authors, rec.extracted.authors)) {
+      rec.draft.authors = fresh.authors;
+      if (rec.draft.editors === undefined && fresh.editors?.length) rec.draft.editors = fresh.editors;
+    }
     if (same(rec.draft.year, rec.extracted.year)) rec.draft.year = fresh.year;
     rec.extracted = { ...fresh, author_order_aligned: true };
     saveStagedRecord(dir, rec);
@@ -1189,6 +1354,7 @@ export function evaluateStagedUpload(c: Corpus, config: Config, rec: StagedUploa
     draft: {
       title: rec.draft.title,
       authors: rec.draft.authors,
+      editors: editorsAmong(rec.draft.authors, rec.draft.editors ?? []),
       year: rec.draft.year,
       tags: rec.draft.tags,
       action: chosenAction,
@@ -1209,6 +1375,7 @@ export function evaluateStagedUpload(c: Corpus, config: Config, rec: StagedUploa
     suggested_target,
     allowed_actions,
     cover: coverView(config, rec),
+    isbn_lookup: isbnLookupView(c, config, rec),
   };
 }
 
@@ -1254,6 +1421,7 @@ export interface UploadSelection {
   target_book_id?: string | null;
   title?: string;
   authors?: string[];
+  editors?: string[];
   year?: number | null;
   tags?: string[];
 }
@@ -1272,6 +1440,8 @@ export interface UploadItemPlan {
   target: { id: number; uuid: string; title: string } | null;
   title: string;
   authors: string[];
+  /** The names in authors that are editors: recorded in data.db once the book is added. */
+  editors?: string[];
   year: number | null;
   tags: string[];
   identifiers?: Record<string, string>;
@@ -1321,6 +1491,8 @@ export function uploadBatchPlan(c: Corpus, config: Config, selections: UploadSel
 
     if (sel.title !== undefined) rec.draft.title = String(sel.title).trim();
     if (Array.isArray(sel.authors)) rec.draft.authors = sel.authors.map(a => String(a).trim()).filter(Boolean);
+    if (Array.isArray(sel.editors)) rec.draft.editors = sel.editors.map(a => String(a).trim()).filter(Boolean);
+    if (rec.draft.editors) rec.draft.editors = editorsAmong(rec.draft.authors, rec.draft.editors);
     if (sel.year !== undefined) rec.draft.year = sel.year;
     if (Array.isArray(sel.tags)) rec.draft.tags = [...new Set(sel.tags.map(t => String(t).trim()).filter(Boolean))];
     if (sel.target_book_id !== undefined) rec.draft.target_book_id = sel.target_book_id;
@@ -1332,6 +1504,9 @@ export function uploadBatchPlan(c: Corpus, config: Config, selections: UploadSel
     }
     if (evaluated.blockers.length) {
       throw new ToolError(`${rec.filename}: ${evaluated.blockers.join(" ")}`);
+    }
+    if (evaluated.isbn_lookup.status === "pending") {
+      throw new ToolError(`${rec.filename} is still being looked up by its ISBN. Wait until the upload page shows what was found, then preview again.`);
     }
     if (evaluated.cover.status === "pending") {
       throw new ToolError(`A cover for ${rec.filename} is still being looked for. Wait until the upload page shows it, then preview again.`);
@@ -1417,6 +1592,7 @@ export function uploadBatchPlan(c: Corpus, config: Config, selections: UploadSel
       target: null,
       title,
       authors,
+      editors: editorsAmong(authors, rec.draft.editors ?? []),
       year,
       tags,
       identifiers: rec.extracted.identifiers,

@@ -132,13 +132,20 @@ function render() {
       (ch.job_id ? '<a href="/admin/jobs/' + ch.job_id + '">' + esc(ch.source) + " #" + ch.job_id + "</a>" : esc(ch.source)) + "</td><td>" + esc(ch.actor || "") + "</td></tr>").join("") +
     '</tbody></table></div><p class="note"><a href="/admin/changes?q=' + qv(b.book_id) + '&range=all">All changes to this book</a></p>' : '<p class="note">No recorded changes.</p>';
   const coverUrl = "/api/books/" + encodeURIComponent(b.book_id) + "/cover";
+  const eds = b.editors || [];
+  const creators = b.authors.map((a) => esc(a) + (eds.includes(a) ? " (ed.)" : "")).join(", ");
+  // Calibre has one author list; which of its names are editors is kept here, for citations and filing.
+  const editorsCard = b.authors.length && b.uuid ? '<div class="card"><h2>Authors and editors</h2>' +
+    '<p class="note">Calibre lists an edited volume’s editors as its authors. Tick the ones who edited it: citations then name them as editors (CSL and BibTeX <code>editor</code>), and Zotero files them so.</p>' +
+    b.authors.map((a) => '<label style="display:block"><input type="checkbox" data-editor="' + esc(a) + '"' + (eds.includes(a) ? " checked" : "") + (canWrite ? "" : " disabled") + "> " + esc(a) + "</label>").join("") +
+    "</div>" : "";
   document.getElementById("book").innerHTML =
     '<div class="head"><div class="title"><a class="thumb" href="' + coverUrl + '" target="_blank" rel="noopener"><img src="' + coverUrl + '" alt="Book cover" onerror="this.parentElement.remove()"></a>' +
-      '<div><h1>' + esc(b.title) + '</h1><p class="sub">' + esc(b.authors.join(", ")) + (b.year ? " · " + b.year : "") + (b.publisher ? " · " + esc(b.publisher) : "") + " · " + esc(b.book_id) + "</p>" + badges.join("") + "</div></div>" +
+      '<div><h1>' + esc(b.title) + '</h1><p class="sub">' + creators + (b.year ? " · " + b.year : "") + (b.publisher ? " · " + esc(b.publisher) : "") + " · " + esc(b.book_id) + "</p>" + badges.join("") + "</div></div>" +
     '<div class="links">' + (b.status === "indexed" ? '<a href="/admin/books/' + seg(b.book_id) + '/read">Read</a>' : "") +
       (b.calibre_web_url ? ' · <a href="' + esc(b.calibre_web_url) + '" target="_blank" rel="noopener">Open in Calibre-Web</a>' : "") + "</div></div>" +
     (b.description ? '<p class="desc">' + esc(String(b.description).replace(/<[^>]+>/g, " ").slice(0, 600)) + "</p>" : "") +
-    '<div class="cols">' + categoriesCard() + citekeyCard() +
+    '<div class="cols">' + categoriesCard() + citekeyCard() + editorsCard +
     '<div class="card"><h2>Shelves and other tags</h2>' + kv([["Shelves", b.shelves.length ? b.shelves.map((s) => '<a class="chip muted" href="/admin/books?shelf=' + qv(s) + '">' + esc(s) + "</a>").join("") : '<span class="note">None</span>'],
       ["Other tags", b.other_tags.length ? b.other_tags.map((t) => '<span class="chip muted" title="' + esc(t.suspect || "") + '">' + esc(t.tag) + (t.suspect ? " ⚠" : "") + "</span>").join("") : '<span class="note">None</span>']]) + "</div>" +
     '<div class="card"><h2>ISBN</h2>' + kv([["State", badge("isbn", b.isbn.state)], ["In Calibre", b.isbn.calibre ? esc(b.isbn.calibre) + (b.isbn.valid ? "" : ' <span class="note">(fails its check digit)</span>') : null]]) + printed + "</div>" + yearCard + titlePageCard +
@@ -190,6 +197,15 @@ document.getElementById('book').addEventListener('input',e=>{
  if(!['metadata-title','metadata-authors','metadata-year'].includes(e.target.id))return;
  ++citekeyRequest;clearTimeout(citekeyTimer);const target=document.getElementById('metadata-key-preview');if(target)target.textContent='Updating preview…';
  citekeyTimer=setTimeout(previewMetadataKey,250);
+});
+
+document.getElementById("book").addEventListener("change", async (e) => {
+  if (e.target.dataset.editor === undefined) return;
+  const editors = [...document.querySelectorAll("#book input[data-editor]:checked")].map((x) => x.dataset.editor);
+  try {
+    await post("/api/books/" + encodeURIComponent(id) + "/editors", { editors });
+    await load();
+  } catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
 });
 
 document.getElementById("book").addEventListener("click", async (e) => {

@@ -54,7 +54,34 @@ export const UPLOAD_HTML = page({
 let items = [], picked = {}, freshPick = {}, canWrite = false, calibreWebUrl = null, writableLibrary = null, refreshRunning = false, pendingTimer = null, batchLimit = 250 * 1024 * 1024;
 
 const coverPending = (it) => (it.cover || {}).status === "pending";
-const pending = (it) => (it.contents_pending || []).length > 0 || coverPending(it);
+const lookupPending = (it) => (it.isbn_lookup || {}).status === "pending";
+const pending = (it) => (it.contents_pending || []).length > 0 || coverPending(it) || lookupPending(it);
+const editorsOf = (it) => it.draft.editors || [];
+const authorsOnly = (it) => it.draft.authors.filter((a) => !editorsOf(it).includes(a));
+const FIELD_NAMES = { title: "title", authors: "authors", editors: "editors", year: "year" };
+
+/** What the ISBN lookup found, and which empty fields it filled, so they can be checked. */
+function lookupHtml(it) {
+  const l = it.isbn_lookup || {};
+  if (l.status === "pending") return '<p class="note">Looking up the ISBN in Crossref and Open Library; this page updates when done.</p>';
+  if (l.status === "error") return '<p class="note">The ISBN lookup failed (' + esc(l.error) + "); it is tried again in a few minutes.</p>";
+  if (l.status === "not_found") return '<p class="note">Neither Crossref nor Open Library knows this ISBN.</p>';
+  if (l.status !== "found") return "";
+  const f = l.found;
+  const from = l.source === "crossref" ? "Crossref" : "Open Library";
+  const says = [
+    f.title ? "<em>" + esc(f.title) + "</em>" : "",
+    f.authors.length ? esc(f.authors.join("; ")) : "",
+    f.editors.length ? esc(f.editors.join("; ")) + " (" + (f.editors.length === 1 ? "ed." : "eds.") + ")" : "",
+    f.year ? esc(f.year) : "",
+    f.publisher ? esc(f.publisher) : "",
+  ].filter(Boolean).join(" · ");
+  const filled = (l.filled || []).map((k) => FIELD_NAMES[k] || k);
+  return '<p class="' + (filled.length ? "warning" : "note") + '">' +
+    (filled.length ? "Filled the empty " + esc(filled.join(", ")) + " from " + from + " (ISBN " + esc(l.isbn) + "); check before adding. " : from + " (ISBN " + esc(l.isbn) + "): ") +
+    (filled.length ? from + " lists: " : "") + says +
+    (l.error ? ' <span class="note">(The other catalogue couldn’t be asked: ' + esc(l.error) + "; it is asked again in a few minutes.)</span>" : "") + "</p>";
+}
 function schedulePoll() {
   clearTimeout(pendingTimer);
   if (items.some(pending)) pendingTimer = setTimeout(() => { if (!document.hidden) load(); }, 3000);
@@ -294,10 +321,11 @@ function render() {
     const metadataEditor = act === "add_book"
       ? '<div class="fields">' +
         '<label>Title<input type="text" data-field="title" data-idx="' + idx + '" value="' + esc(it.draft.title) + '"' + (canWrite ? "" : " disabled") + "></label>" +
-        '<label>Authors (separate multiple with ;)<input type="text" data-field="authors" data-idx="' + idx + '" value="' + esc(it.draft.authors.join("; ")) + '"' + (canWrite ? "" : " disabled") + "></label>" +
+        '<label>Authors (separate multiple with ;)<input type="text" data-field="authors" data-idx="' + idx + '" value="' + esc(authorsOnly(it).join("; ")) + '"' + (canWrite ? "" : " disabled") + "></label>" +
+        '<label>Editors (Calibre lists them as authors; citations name them as editors)<input type="text" data-field="editors" data-idx="' + idx + '" value="' + esc(editorsOf(it).join("; ")) + '" placeholder="Optional"' + (canWrite ? "" : " disabled") + "></label>" +
         '<label>Publication year<input type="number" min="1001" max="9999" data-field="year" data-idx="' + idx + '" value="' + esc(it.draft.year ?? "") + '" placeholder="Optional"' + (canWrite ? "" : " disabled") + "></label>" +
         '<label>Tags / categories (comma-separated)<input type="text" list="vocab" data-field="tags" data-idx="' + idx + '" value="' + esc(it.draft.tags.join(", ")) + '" placeholder="Optional"' + (canWrite ? "" : " disabled") + "></label>" +
-        '</div><p class="note">' + esc(ckNote) + (it.extracted.identifiers.isbn ? " · ISBN: " + esc(it.extracted.identifiers.isbn) : "") + (it.extracted.identifiers.asin ? " · ASIN: " + esc(it.extracted.identifiers.asin) : "") + "</p>"
+        '</div><p class="note">' + esc(ckNote) + (it.extracted.identifiers.isbn ? " · ISBN: " + esc(it.extracted.identifiers.isbn) : "") + (it.extracted.identifiers.asin ? " · ASIN: " + esc(it.extracted.identifiers.asin) : "") + "</p>" + lookupHtml(it)
       : "";
 
     return '<section class="card item">' +
@@ -441,6 +469,7 @@ async function saveDraft(it, explicitAction = false) {
     const body = {
       title: it.draft.title,
       authors: it.draft.authors,
+      editors: editorsOf(it),
       year: it.draft.year,
       tags: it.draft.tags,
       target_book_id: it.draft.target_book_id,
@@ -486,7 +515,13 @@ document.getElementById("items").addEventListener("change", (e) => {
   } else if (d.field !== undefined) {
     const it = items[Number(d.idx)];
     if (d.field === "title") it.draft.title = t.value.trim();
-    else if (d.field === "authors") it.draft.authors = t.value.split(";").map((s) => s.trim()).filter(Boolean);
+    else if (d.field === "authors" || d.field === "editors") {
+      const names = t.value.split(";").map((s) => s.trim()).filter(Boolean);
+      const authors = d.field === "authors" ? names : authorsOnly(it);
+      const editors = d.field === "editors" ? names : editorsOf(it);
+      it.draft.authors = authors.concat(editors.filter((e) => !authors.includes(e)));
+      it.draft.editors = editors.filter((e) => !authors.includes(e));
+    }
     else if (d.field === "year") it.draft.year = t.value.trim() ? Number(t.value.trim()) : null;
     else if (d.field === "tags") it.draft.tags = t.value.split(",").map((s) => s.trim()).filter(Boolean);
     saveDraft(it, false);
@@ -520,6 +555,7 @@ document.getElementById("preview-batch").addEventListener("click", async (e) => 
       target_book_id: it.draft.target_book_id,
       title: it.draft.title,
       authors: it.draft.authors,
+      editors: editorsOf(it),
       year: it.draft.year,
       tags: it.draft.tags,
     }));
