@@ -21,6 +21,8 @@ export interface BibtexBook {
   title: string;
   authors: string[];
   authorSorts: string[];
+  /** The names in authors that are editors: filed as BibTeX editor, which Zotero imports as its editor role. */
+  editors?: string[];
   publisher: string | null;
   year: number | null;
   isbn: string | null;
@@ -28,12 +30,16 @@ export interface BibtexBook {
 }
 
 export function bookBibtex(b: BibtexBook): string {
-  const names = b.authors
-    .map((name, i) => (name && name !== "Unknown" ? bibtexName(name, b.authorSorts[i]) : null))
+  const editors = new Set(b.editors ?? []);
+  const named = (want: boolean) => b.authors
+    .map((name, i) => (name && name !== "Unknown" && editors.has(name) === want ? bibtexName(name, b.authorSorts[i]) : null))
     .filter((n): n is string => n !== null);
+  const names = named(false);
+  const editorNames = named(true);
   const fields: [string, string | null][] = [
     ["title", escapeBibtex(b.title)],
     ["author", names.length ? names.join(" and ") : null],
+    ["editor", editorNames.length ? editorNames.join(" and ") : null],
     ["publisher", b.publisher ? escapeBibtex(b.publisher) : null],
     ["year", b.year ? String(b.year) : null],
     // An ISBN that fails its check digit is left out; reference managers reject it.

@@ -21,7 +21,11 @@
 - `csl` is a CSL JSON item. Its `id` is the citekey, or `calibre:<uuid>` when
   there is none. A Calibre author with a comma in the sort form ("Nye,
   Joseph S., Jr.") becomes `family` and `given`; one without becomes
-  `literal`. `issued` is the year; empty fields are left out.
+  `literal`. `issued` is the year; empty fields are left out. Calibre has one
+  author list, so an edited volume's editors are in it; the names marked as
+  editors (on the Upload page when the book is added, or later on its admin
+  page) go in `editor` instead of `author`, and in the BibTeX entry's `editor`
+  field, which Zotero imports as its editor role.
 - `locator` is a CSL locator: printed page labels for PDFs (physical pages,
   with a warning, when a PDF has none), and null for EPUB and MOBI, whose
   locations are not pages. `position` is where the passage is in the index.

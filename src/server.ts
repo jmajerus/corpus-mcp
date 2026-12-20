@@ -24,6 +24,7 @@ import { UPLOAD_HTML } from "./web/upload.js";
 import { metadataCitekeyPreview } from "./metadata-repair.js";
 import { adminMetrics } from "./admin.js";
 import { adminBook, adminBooks, adminCategories, adminCitekeys, oneOf } from "./adminQueries.js";
+import { markBookEditors } from "./creator-roles.js";
 import { type Config, loadConfig } from "./config.js";
 import { JOB_KINDS, type JobCommands, type JobKind, type JobMode, JobRunner, systemCommands } from "./jobs.js";
 import { openDataStore, queryChanges } from "./data.js";
@@ -483,7 +484,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       "/admin/proposals": PROPOSALS_HTML, "/admin/shelves": SHELVES_HTML, "/admin/jobs": JOBS_HTML, "/admin/changes": CHANGES_HTML,
       "/admin/zotero": ZOTERO_HTML, "/admin/taxonomy": TAXONOMY_HTML, "/admin/about": ABOUT_HTML,
     };
-    const bookPath = path.match(/^\/api\/books\/([^/]+)(\/categories|\/citekey|\/pages|\/quotes|\/metadata|\/metadata-preview|\/cover)?$/);
+    const bookPath = path.match(/^\/api\/books\/([^/]+)(\/categories|\/citekey|\/editors|\/pages|\/quotes|\/metadata|\/metadata-preview|\/cover)?$/);
     const adjustPath = path.match(/^\/api\/books\/([^/]+)\/quotes\/(\d+)$/);
     const uploadItemPath = path.match(/^\/api\/upload\/files\/([^/]+)(\/remove|\/cover)?$/);
     const openBookFile = path.match(/^\/api\/open-books\/((?:otl|oapen)(?::|%3A)\d{1,12})\/file$/i);
@@ -723,6 +724,12 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       const body = (await readJson(req)) as { tags?: unknown; note?: string };
       if (!Array.isArray(body.tags)) throw new ToolError("Send the book's complete set of categories as tags: [].");
       sendJson(res, 200, setBookCategories(c, { book_id: decodeURIComponent(bookPath[1]), tags: body.tags.map(String), note: body.note }, by));
+    } else if (req.method === "POST" && bookPath?.[2] === "/editors") {
+      const by = await writer();
+      if (by === null) return;
+      const body = (await readJson(req)) as { editors?: unknown };
+      if (!Array.isArray(body.editors)) throw new ToolError("Send the book's editors as editors: [] (an empty list clears them).");
+      sendJson(res, 200, markBookEditors(c, decodeURIComponent(bookPath[1]), body.editors.map(String), by));
     } else if (req.method === "POST" && bookPath?.[2] === "/citekey") {
       const by = await writer();
       if (by === null) return;

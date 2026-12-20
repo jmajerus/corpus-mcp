@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import * as mupdf from "mupdf";
 import { type BookRow, type Corpus, ToolError, effectiveCitekey } from "./tools.js";
 import { pinnedByUuid, recordChanges } from "./data.js";
+import { moveBookEditors } from "./creator-roles.js";
 import { filedZotero, zoteroMatch } from "./zotero.js";
 import { planAnchorMoves } from "./anchors.js";
 import { type IsbnCandidate, isbn13, ownPrintedIsbns, validIsbn } from "./isbn.js";
@@ -488,6 +489,7 @@ export function moveDuplicateFiling(c: Corpus, removedUuid: string, removedId: s
       SELECT ?, zotero_key, 'rejected', linked_by, linked_at FROM zotero_links WHERE calibre_uuid = ? AND status = 'rejected' AND zotero_key IS NOT ?`)
       .run(keeper.uuid, removedUuid, zoteroKey);
     c.data.prepare("DELETE FROM zotero_links WHERE calibre_uuid = ?").run(removedUuid);
+    moveBookEditors(c.data, removedUuid, keeper.uuid);
   })();
   if (moved.length) recordChanges(c.data, moved.map(detail => ({ kind: "filing_moved" as const, source: "admin-job" as const, job_id: jobId ?? null,
     book_id: keeper.book_id, calibre_uuid: keeper.uuid, title: keeper.title, detail: `${detail} from ${removedId}`, actor: actor ?? null })));

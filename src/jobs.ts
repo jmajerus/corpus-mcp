@@ -9,7 +9,8 @@ import { healthSummary, parseHealthOutput, saveHealthReport } from "./health.js"
 import { metadataRepairPlan, type MetadataCorrection, type MetadataValues } from "./metadata-repair.js";
 import { duplicateBatchPlan, duplicateContents, assertDuplicateMovable, moveDuplicateFiling, type DuplicateBatchPlan, type DuplicateGroupSelection } from "./duplicates.js";
 import { markIntakeApplied, scanIntake } from "./intake.js";
-import { attachUploadPayloads, removeAppliedUploads, uploadBatchPlan, type UploadBatchPlan, type UploadItemPlan, type UploadSelection } from "./upload.js";
+import { setBookEditors } from "./creator-roles.js";
+import { attachUploadPayloads, removeAppliedUploads, stagedEditors, uploadBatchPlan, type UploadBatchPlan, type UploadItemPlan, type UploadSelection } from "./upload.js";
 import { assertBookQuotesMovable } from "./quoteMcp.js";
 import { timed } from "./stalls.js";
 import { moveTagProposal, tagPlan } from "./tagging.js";
@@ -313,6 +314,13 @@ export class JobRunner {
         recorded = true;
         this.recordItems(id, items);
         if (kind === "upload") {
+          // Before the staged records go: their drafts say which of a new book's authors are editors.
+          const actor = this.c.data.prepare("SELECT requested_by FROM jobs WHERE id = ?").pluck().get(id) as string | null;
+          for (const it of items) {
+            if (it.upload_applied?.action !== "add_book" || !it.uuid) continue;
+            const editors = stagedEditors(this.config, it.upload_applied.id);
+            if (editors.length) setBookEditors(this.c.data, it.uuid, editors, "upload", actor);
+          }
           removeAppliedUploads(this.config, items.flatMap(it => it.upload_applied?.id ? [it.upload_applied.id] : []));
           markIntakeApplied(this.c.data, this.config.shelvesLibrary, items);
         }

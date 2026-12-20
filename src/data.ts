@@ -6,7 +6,7 @@ import path from "node:path";
  * data.db: primary data that cannot be rebuilt from the books (pinned citekeys now, quotes next).
  * Unlike the index it is never deleted or regenerated, and `corpus-mcp backup` copies it nightly.
  */
-export const DATA_SCHEMA_VERSION = 20;
+export const DATA_SCHEMA_VERSION = 21;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -259,6 +259,25 @@ CREATE TABLE IF NOT EXISTS open_book_requests (
   requested_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+-- What Crossref and Open Library say about an ISBN (src/isbn-lookup.ts): result is null when neither
+-- knew it, error is set when a request failed. A cache: deleting a row only means asking again.
+CREATE TABLE IF NOT EXISTS isbn_lookups (
+  isbn TEXT PRIMARY KEY,             -- ISBN-13
+  result TEXT,                       -- JSON: an IsbnRecord
+  error TEXT,
+  looked_up_at TEXT NOT NULL
+);
+-- Calibre has one author list. Names in it that are a book's editors, not its authors, so citations can
+-- say so (CSL editor, BibTeX editor). Keyed by name: a name no longer among the book's authors is ignored.
+CREATE TABLE IF NOT EXISTS creator_roles (
+  calibre_uuid TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('editor')),
+  source TEXT,                       -- where the role came from: upload, crossref, openlibrary, epub
+  recorded_by TEXT,
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (calibre_uuid, name)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS quotes_fts USING fts5(
   text, note, labels, content='quotes', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
 );
@@ -410,7 +429,7 @@ export const CHANGE_KINDS = [
   "tag_proposed", "proposal_approved", "proposal_rejected", "proposal_reopened", "proposal_moved", "filing_moved", "quotes_moved", "citekey_pinned",
   "duplicate_resolution_failed", "duplicate_reviewed", "duplicate_resolved", "metadata_corrected", "categories_edited", "citekey_unpinned",
   "quote_saved", "quote_edited", "quote_deleted", "quote_reanchored", "quote_orphaned",
-  "zotero_linked", "cover_set", "page_labels_pinned", "page_labels_applied",
+  "zotero_linked", "cover_set", "page_labels_pinned", "page_labels_applied", "editors_set",
 ] as const;
 export type ChangeKind = (typeof CHANGE_KINDS)[number];
 export type ChangeSource = "admin-job" | "admin" | "cli" | "calibre" | "review" | "agent" | "zotero";

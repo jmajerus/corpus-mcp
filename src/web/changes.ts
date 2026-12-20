@@ -67,6 +67,7 @@ const KINDS = {
   categories_edited: ["Categories set", "✎", ""], citekey_unpinned: ["Citekey unpinned", "−", "bad"],
   cover_set: ["Cover set", "+", "good"],
   page_labels_pinned: ["Page numbering pinned", "#", ""], page_labels_applied: ["Page numbering applied", "↻", ""],
+  editors_set: ["Editors marked", "✎", ""],
 };
 const SOURCES = { "admin-job": "Admin job", admin: "Admin page", cli: "Command line", calibre: "Seen in Calibre", review: "Review", agent: "Agent" };
 const form = document.getElementById("filters");

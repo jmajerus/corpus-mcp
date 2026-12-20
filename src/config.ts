@@ -75,6 +75,8 @@ export interface Config {
   public?: PublicConfig;
   /** Look up covers for books whose cover is a plain title page in the Open Textbook Library (src/covers.ts). Off when absent. */
   coverLookup?: boolean;
+  /** Look up a staged file's missing authors, editors, year and title by its ISBN in Crossref and Open Library (src/isbn-lookup.ts). Off when absent. */
+  isbnLookup?: boolean;
   /** Search the Open Textbook Library for books to add, and download them to the Upload page (src/open-books.ts). Off when absent. */
   openBooks?: boolean;
   /**
@@ -178,6 +180,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     public: publicConfig(env),
     coverLookup: !/^(?:off|false|no|0)$/i.test(env.CORPUS_COVER_LOOKUP ?? ""),
+    isbnLookup: !/^(?:off|false|no|0)$/i.test(env.CORPUS_ISBN_LOOKUP ?? ""),
     openBooks: !/^(?:off|false|no|0)$/i.test(env.CORPUS_OPEN_BOOKS ?? ""),
     autoUnpaginated: !/^(?:off|false|no|0)$/i.test(env.CORPUS_AUTO_UNPAGINATED ?? ""),
     host: env.CORPUS_HOST ?? "0.0.0.0",

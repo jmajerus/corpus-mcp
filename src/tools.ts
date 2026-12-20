@@ -4,6 +4,7 @@ import * as mupdf from "mupdf";
 import { bookBibtex } from "./bibtex.js";
 import type { CslName } from "@jmajerus/citekey";
 import { type CitekeyBlocker, DEFAULT_PRESET, type PresetName, calibreNames, followsRule } from "./citekey.js";
+import { bookEditors, sameName } from "./creator-roles.js";
 import { type DataStore, type PinnedCitekey, allPinned, pinnedByKey, pinnedByUuid, recordChanges } from "./data.js";
 import type { DB } from "./db.js";
 import { type BookFormat, openBook } from "./extract.js";
@@ -637,7 +638,7 @@ function joinAuthors(authors: string[]): string | undefined {
 }
 
 export interface CslItem {
-  id: string; "citation-key"?: string; type: "book"; title: string; author?: CslName[]; publisher?: string;
+  id: string; "citation-key"?: string; type: "book"; title: string; author?: CslName[]; editor?: CslName[]; publisher?: string;
   issued?: { "date-parts": number[][] }; ISBN?: string;
 }
 
@@ -673,9 +674,24 @@ export function authorState(book: Pick<BookRow, "citekey_blockers" | "title_page
   return titlePageScan(book).authors.length ? "printed" : "none";
 }
 
-/** The book as a CSL JSON item; empty fields are left out. */
-export function cslItem(book: BookRow, citekey: string | null): CslItem {
-  const names = calibreNames(JSON.parse(book.authors) as string[], JSON.parse(book.author_sorts) as string[]);
+/**
+ * Splits Calibre's one author list into authors and editors (src/creator-roles.ts), keeping each name's
+ * sort form beside it.
+ */
+export function splitCreators(authors: string[], sorts: string[], editors: string[]) {
+  const isEditor = (name: string) => editors.some(e => sameName(e, name));
+  const pick = (want: boolean) => {
+    const idx = authors.map((_, i) => i).filter(i => isEditor(authors[i]) === want);
+    return { names: idx.map(i => authors[i]), sorts: idx.map(i => sorts[i]) };
+  };
+  return { authors: pick(false), editors: pick(true) };
+}
+
+/** The book as a CSL JSON item; empty fields are left out. `editors` are the names in its authors that are editors. */
+export function cslItem(book: BookRow, citekey: string | null, editors: string[] = []): CslItem {
+  const split = splitCreators(JSON.parse(book.authors) as string[], JSON.parse(book.author_sorts) as string[], editors);
+  const names = calibreNames(split.authors.names, split.authors.sorts);
+  const editorNames = calibreNames(split.editors.names, split.editors.sorts);
   const isbn = book.isbn ? validIsbn(book.isbn) : null;
   return {
     id: citekey ?? `calibre:${book.uuid ?? book.id}`,
@@ -683,6 +699,7 @@ export function cslItem(book: BookRow, citekey: string | null): CslItem {
     type: "book",
     title: book.title,
     ...(names.length ? { author: names } : {}),
+    ...(editorNames.length ? { editor: editorNames } : {}),
     ...(book.publisher ? { publisher: book.publisher } : {}),
     ...(bookYear(book).year ? { issued: { "date-parts": [[bookYear(book).year!]] } } : {}),
     ...(isbn ? { ISBN: isbn } : {}),
@@ -748,11 +765,14 @@ export function citePassage(c: Corpus, args: CiteArgs) {
   const pin = pinnedByUuid(c.data, book.uuid);
   const keys = citekeyInfo(book, pin);
   const filingKey = keys.citekey ?? (keys.citekey_blockers.length ? null : book.proposed_citekey);
-  const csl = cslItem(book, filingKey);
+  const editors = bookEditors(c.data, book.uuid, authors);
+  const csl = cslItem(book, filingKey, editors);
   // Legacy shape, kept for one release.
   const citation: Record<string, string> = { title: book.title };
-  const author = joinAuthors(authors.filter((a) => a !== "Unknown"));
+  const author = joinAuthors(authors.filter((a) => a !== "Unknown" && !editors.includes(a)));
   if (author) citation.author = author;
+  const editor = joinAuthors(editors);
+  if (editor) citation.editor = editor;
   if (book.publisher) citation.publisher = book.publisher;
   const { year, year_source: yearSource } = bookYear(book);
   if (year) citation.year = String(year);
@@ -796,7 +816,7 @@ export function citePassage(c: Corpus, args: CiteArgs) {
   if (!book.publisher) warnings.push("Calibre has no publisher for this book.");
 
   const bibtex = filingKey ? bookBibtex({
-    citekey: filingKey, title: book.title, authors, authorSorts: JSON.parse(book.author_sorts) as string[],
+    citekey: filingKey, title: book.title, authors, authorSorts: JSON.parse(book.author_sorts) as string[], editors,
     publisher: book.publisher, year, isbn: book.isbn, calibreUuid: book.uuid,
   }) : null;
   const isbn = book.isbn ? validIsbn(book.isbn) : null;
