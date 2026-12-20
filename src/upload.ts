@@ -11,7 +11,7 @@ import { type BookContents, type ContentProfile, contentFindings, contentProfile
 import { type DuplicateBook, GREYSCALE_COVER, candidateBooks, coverColour, doiKey, identifierKey, normal, normalAuthorsKey, sizeWarnings, unrelatedBooks } from "./duplicates.js";
 import { editorsAmong } from "./creator-roles.js";
 import { findPrintedIsbns, isbn13, ownPrintedIsbns, validIsbn } from "./isbn.js";
-import { type IsbnRecord, lookUpIsbns } from "./isbn-lookup.js";
+import { type IsbnRecord, MISS_RETRY_MS, lookUpIsbns } from "./isbn-lookup.js";
 import { mangledTitle, personName, scanTitlePage } from "./titlepage.js";
 import { type Corpus, ToolError } from "./tools.js";
 import { findPrintedYears, printedYear } from "./years.js";
@@ -417,6 +417,11 @@ function textValue(node: unknown): string {
   return "";
 }
 
+/** The names in `edited` that aren't already in `names`, by sameName. */
+function editorsNotAmong(names: string[], edited: string[]): string[] {
+  return edited.filter(e => !editorsAmong(names, [e]).length);
+}
+
 /**
  * The names an OPF's metadata marks as editors (MARC relator "edt"): an EPUB 2 opf:role attribute on a
  * creator or contributor, or an EPUB 3 <meta refines="#id" property="role">.
@@ -504,7 +509,8 @@ export function extractUploadMetadata(data: Buffer, ext: UploadExtension, filena
         // An edited volume may name its editors only as contributors.
         const edited = epubEditors(meta);
         if (creators.length || edited.length) {
-          out.authors = creators.length ? creators : edited;
+          // Creators first, then editors named only as contributors: Calibre's one author list holds both.
+          out.authors = [...creators, ...editorsNotAmong(creators, edited)];
           out.metadata_source = "embedded";
           const editors = editorsAmong(out.authors, edited);
           if (editors.length) out.editors = editors;
@@ -784,7 +790,10 @@ function stagedIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord): S
   if (!isbns.length) return null;
   const key = JSON.stringify(isbns);
   const done = rec.isbn_lookup;
-  if (done?.key === key && !(done.error && Date.now() - Date.parse(done.checked_at) > ISBN_RETRY_MS)) return done;
+  // An answer stands; a failure is asked again after ten minutes, and an ISBN neither knew after 30 days.
+  const age = done ? Date.now() - Date.parse(done.checked_at) : 0;
+  const stale = done?.error ? age > ISBN_RETRY_MS : !done?.found && age > MISS_RETRY_MS;
+  if (done?.key === key && !stale) return done;
   const job = `${rec.id}|${key}`;
   if (!isbnLookups.has(job)) isbnLookups.set(job, runIsbnLookup(c, config, rec, isbns, key).finally(() => isbnLookups.delete(job)));
   return "pending";

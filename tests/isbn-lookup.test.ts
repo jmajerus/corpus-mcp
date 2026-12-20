@@ -180,6 +180,26 @@ describe("staging a file with an ISBN", () => {
     expect(item.isbn_lookup.filled).toEqual(["editors"]);
   });
 
+  it("asks again about an ISBN neither catalogue knew, once 30 days have passed", async () => {
+    const requests = fakeCatalogues();
+    const staged = stageUpload(c, config, "unknown.epub", epub(`<dc:identifier id="id">urn:isbn:9780306406157</dc:identifier><dc:title>Unknown</dc:title>`));
+    await stagedLookupsSettled();
+    expect(listStagedUploads(c, config).items[0].isbn_lookup.status).toBe("not_found");
+    const asked = requests.length;
+    listStagedUploads(c, config);
+    await stagedLookupsSettled();
+    expect(requests.length).toBe(asked);
+    const old = new Date(Date.now() - 31 * 24 * 3600_000).toISOString();
+    const file = path.join(root, "uploads", `${staged.id}.json`);
+    const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+    rec.isbn_lookup.checked_at = old;
+    fs.writeFileSync(file, JSON.stringify(rec));
+    c.data.prepare("UPDATE isbn_lookups SET looked_up_at = ?").run(old);
+    expect(listStagedUploads(c, config).items[0].isbn_lookup.status).toBe("pending");
+    await stagedLookupsSettled();
+    expect(requests.length).toBeGreaterThan(asked);
+  });
+
   it("looks nothing up when lookups are off or the file has no ISBN", async () => {
     const requests = fakeCatalogues();
     const staged = stageUpload(c, { ...config, isbnLookup: false }, "edited.epub", epub(`<dc:identifier id="id">urn:isbn:${EDITED}</dc:identifier><dc:title>Towards</dc:title>`));
@@ -203,6 +223,8 @@ it("reads an EPUB's editors from opf:role and EPUB 3 refines", () => {
   expect(two).toMatchObject({ authors: ["Ed Itor", "Ann Author"], editors: ["Ed Itor"] });
   const three = extractUploadMetadata(epub(`<dc:title>Edited</dc:title><dc:contributor id="e1">Ed Itor</dc:contributor><meta refines="#e1" property="role" scheme="marc:relators">edt</meta>`), "epub", "x.epub", null);
   expect(three).toMatchObject({ authors: ["Ed Itor"], editors: ["Ed Itor"] });
+  const both = extractUploadMetadata(epub(`<dc:title>Edited</dc:title><dc:creator>Ann Author</dc:creator><dc:contributor opf:role="edt">Ed Itor</dc:contributor><dc:contributor opf:role="trl">Tra Nslator</dc:contributor>`), "epub", "x.epub", null);
+  expect(both).toMatchObject({ authors: ["Ann Author", "Ed Itor"], editors: ["Ed Itor"] });
 });
 
 it("records a new book's editors when it is applied, and cites them as editors", async () => {

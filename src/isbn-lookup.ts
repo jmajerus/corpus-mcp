@@ -27,7 +27,7 @@ const TIMEOUT_MS = 15_000;
 /** A failed request (the network, a server error) is tried again after this long. */
 const ERROR_RETRY_MS = 10 * 60_000;
 /** An ISBN neither source knew is asked about again after this long: catalogues fill in. */
-const MISS_RETRY_MS = 30 * 24 * 3600_000;
+export const MISS_RETRY_MS = 30 * 24 * 3600_000;
 /**
  * The least time between two requests to one host, made one at a time: Crossref allows a client without
  * a key one request a second, and Open Library asks for a few at most.
