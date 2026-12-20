@@ -1267,6 +1267,116 @@ line to the journal (query, the query as searched, dropped stop words, filters, 
 has_more, ms; see docs/operations.md). After a few weeks of stemming, look for searches that
 return little or nothing, or whose hits are dominated by the wrong sense of a word.
 
+## Metadata enrichment (proposed 2026-12-20)
+
+**Why.** On 2026-12-20, of the 1,529 indexed books, only 75 had a valid ISBN in
+Calibre. Another 1,030 print one that the index has found (`isbn` state `printed`)
+but that never reached Calibre. Upload apply gives Calibre only what Calibre reads
+from the file itself (`tools/calibre-upload.py`), never an ISBN read from the pages.
+So the ISBN lookup that staging gained in PR #72 (Crossref and Open Library, with
+editor roles) can't help most of the library. The other gaps:
+
+- year: 173 books have one only from their printed pages, and 55 have none;
+- authors: 22 have none, 22 have several people merged into one Calibre author
+  record, and 19 have authors only from their title pages;
+- citekeys: 112 are blocked by those gaps;
+- categories: 1,501 books have none.
+
+Fixing these by hand is the work staging already does for new files, one book at a
+time.
+
+**What.** A pass that canonicalizes the library's metadata the way staging does for
+new files. It runs again whenever its parts improve, and never makes the same check
+twice.
+
+### 1. Collectors, shared with staging
+
+A collector gathers evidence about a book and has its own version number:
+
+| Collector | Reads | Gives |
+|---|---|---|
+| `printed_isbn` | the index's printed ISBNs (`ownPrintedIsbns`) | the edition's ISBN, confirmed by the catalogue lookup's title where the pages print several (print and ebook) |
+| `catalogue` | the ISBN, through `src/isbn-lookup.ts` and its cache | authors, editors, year, publisher, title |
+| `split_authors` | a merged Calibre author ("James Gough\| Daniel Bryant") | separate authors |
+| later | catalogue subjects (LCSH, LCC), series, language, DOI | category suggestions for the taxonomy, and the rest |
+
+Staging (`src/upload.ts`) and the library pass run the same collectors. A new
+collector, or a better version of one, then helps new files and the library alike.
+
+### 2. Version stamps per collector
+
+Each finding is stored in data.db by Calibre UUID: `metadata_findings (calibre_uuid,
+collector, version, input, result, ran_at)`. `input` is a fingerprint of what the
+collector read, such as the ISBN looked up or the title it was read against. A
+collector runs again for a book only when its version is newer or its input has
+changed. The index's printed-ISBN, year and title-page scans work this way already.
+
+The stamp is per collector, not one version for the whole pass. With one stamp, a
+change to any collector would query every book again. That costs about 25 minutes a
+pass at Crossref's rate for clients without a key (one request a second), and the
+lookup cache's 30-day miss retry would be wasted.
+
+Findings are evidence, not decisions. They survive a reindex, and a finding that
+nothing becomes of costs nothing.
+
+### 3. Proposals
+
+After a pass, each finding is compared with the book's current values, field by
+field. For a book filed in Zotero (a confirmed `zotero_links` row), the comparison
+is with Zotero's values, which are the edition's truth (*Calibre downstream*). Each
+difference becomes a proposal of one of two kinds:
+
+- **Fill.** The field is empty in Calibre: the ISBN identifier, year, authors,
+  publisher. Fills are accepted **in bulk**, by kind ("fill 173 years", "add 980
+  ISBNs"). The preview lists every book with its new value and where the value came
+  from, and any book can be unticked before applying.
+- **Conflict.** Calibre already has a different value. Conflicts are reviewed one
+  book at a time, with both values and their sources. Nothing is overwritten
+  without that review (*edit anywhere*).
+
+Editor roles change only data.db (`creator_roles`), not Calibre, so they are bulk
+fills too: Crossref names editors who are among the book's Calibre authors.
+
+A rejected proposal is remembered by book, field and value, so the next pass
+doesn't propose it again. A newer collector version that finds a different value
+proposes again.
+
+### 4. Apply
+
+The metadata job (`tools/calibre-metadata.py`) changes from one book at a time to
+batches. Like the covers and tags jobs, it previews, then applies, and skips any
+book whose before-values changed since the preview. It also writes identifiers and
+publisher, not only title, authors and year. Each value it writes is recorded as
+that field's last synced value (`sync_baselines`). Upload apply passes its ISBN to
+Calibre the same way, so new books stop arriving without one.
+
+### 5. When it runs
+
+On demand from the admin. It also runs after each refresh for books whose findings
+are stale (a new collector version, new input, or a new book), with network
+collectors throttled and switched off by `CORPUS_ISBN_LOOKUP=off`. The pass only
+writes findings and proposals; applying stays a person's job.
+
+### Relation to other plans
+
+- *Calibre downstream*: the pass produces part of the stage 5 drift report
+  (Calibre against Zotero, field by field) and uses the same baselines. It is a
+  source of proposals for the record, not another surface to sync.
+- *Living taxonomy*: catalogue subjects become category suggestions, which go into
+  `tag_proposals` for review like an agent's.
+- Intake stays a ledger of files on the NAS; it shares the collectors through
+  staging, not this pass.
+
+### Stages
+
+1. `metadata_findings` and the collector registry. The `printed_isbn` and
+   `catalogue` collectors run over the library, with version stamps. Staging calls
+   the registry. Read-only: a findings report on the admin.
+2. Proposals, bulk fill and the batch metadata job for ISBN, year, authors and
+   publisher. Editor roles. Upload apply writes the ISBN.
+3. Conflicts reviewed one book at a time, and rejections remembered.
+4. `split_authors`, and catalogue subjects as category suggestions.
+
 ## Known issues
 
 - **CT 115 ownership.** CT 115 runs as a privileged container, but its root
