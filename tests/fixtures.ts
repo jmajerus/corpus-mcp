@@ -144,47 +144,50 @@ export function makeLibrary(root: string, library: string, books: FixtureBook[])
   const libraryRoot = path.join(root, library);
   fs.mkdirSync(libraryRoot, { recursive: true });
   const db = new Database(path.join(libraryRoot, "metadata.db"));
-  db.exec(`
-    CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, path TEXT, uuid TEXT, pubdate TEXT, timestamp TEXT);
-    CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, sort TEXT);
-    CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INTEGER, author INTEGER);
-    CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT);
-    CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);
-    CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
-    CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INTEGER, tag INTEGER);
-    CREATE TABLE languages (id INTEGER PRIMARY KEY, lang_code TEXT);
-    CREATE TABLE books_languages_link (id INTEGER PRIMARY KEY, book INTEGER, lang_code INTEGER, item_order INTEGER);
-    CREATE TABLE identifiers (id INTEGER PRIMARY KEY, book INTEGER, type TEXT, val TEXT);
-    CREATE TABLE comments (id INTEGER PRIMARY KEY, book INTEGER, text TEXT);
-    CREATE TABLE data (id INTEGER PRIMARY KEY, book INTEGER, format TEXT, name TEXT);
-    INSERT INTO languages (id, lang_code) VALUES (1, 'eng');
-  `);
-  const insertId = (sql: string, ...values: unknown[]) => Number(db.prepare(sql).run(...values).lastInsertRowid);
-  for (const book of books) {
-    const author = book.authors?.[0] ?? "Unknown";
-    const folder = `${author}/${book.title} (${book.id})`;
-    db.prepare("INSERT INTO books VALUES (?, ?, ?, ?, ?, ?)").run(book.id, book.title, folder, `uuid-${book.id}`, book.pubdate ?? "0101-01-01 00:00:00+00:00", book.added ?? null);
-    (book.authors ?? []).forEach((name, i) => {
-      const words = name.split(" ");
-      const sort = book.sorts?.[i] ?? (words.length > 1 ? `${words.at(-1)}, ${words.slice(0, -1).join(" ")}` : name);
-      db.prepare("INSERT INTO books_authors_link (book, author) VALUES (?, ?)").run(book.id, insertId("INSERT INTO authors (name, sort) VALUES (?, ?)", name, sort));
-    });
-    if (book.publisher) {
-      db.prepare("INSERT INTO books_publishers_link (book, publisher) VALUES (?, ?)").run(book.id, insertId("INSERT INTO publishers (name) VALUES (?)", book.publisher));
+  // One transaction: committed statement by statement, SQLite syncs the disk each time, which made test setup slow.
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, path TEXT, uuid TEXT, pubdate TEXT, timestamp TEXT);
+      CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, sort TEXT);
+      CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INTEGER, author INTEGER);
+      CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT);
+      CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);
+      CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
+      CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INTEGER, tag INTEGER);
+      CREATE TABLE languages (id INTEGER PRIMARY KEY, lang_code TEXT);
+      CREATE TABLE books_languages_link (id INTEGER PRIMARY KEY, book INTEGER, lang_code INTEGER, item_order INTEGER);
+      CREATE TABLE identifiers (id INTEGER PRIMARY KEY, book INTEGER, type TEXT, val TEXT);
+      CREATE TABLE comments (id INTEGER PRIMARY KEY, book INTEGER, text TEXT);
+      CREATE TABLE data (id INTEGER PRIMARY KEY, book INTEGER, format TEXT, name TEXT);
+      INSERT INTO languages (id, lang_code) VALUES (1, 'eng');
+    `);
+    const insertId = (sql: string, ...values: unknown[]) => Number(db.prepare(sql).run(...values).lastInsertRowid);
+    for (const book of books) {
+      const author = book.authors?.[0] ?? "Unknown";
+      const folder = `${author}/${book.title} (${book.id})`;
+      db.prepare("INSERT INTO books VALUES (?, ?, ?, ?, ?, ?)").run(book.id, book.title, folder, `uuid-${book.id}`, book.pubdate ?? "0101-01-01 00:00:00+00:00", book.added ?? null);
+      (book.authors ?? []).forEach((name, i) => {
+        const words = name.split(" ");
+        const sort = book.sorts?.[i] ?? (words.length > 1 ? `${words.at(-1)}, ${words.slice(0, -1).join(" ")}` : name);
+        db.prepare("INSERT INTO books_authors_link (book, author) VALUES (?, ?)").run(book.id, insertId("INSERT INTO authors (name, sort) VALUES (?, ?)", name, sort));
+      });
+      if (book.publisher) {
+        db.prepare("INSERT INTO books_publishers_link (book, publisher) VALUES (?, ?)").run(book.id, insertId("INSERT INTO publishers (name) VALUES (?)", book.publisher));
+      }
+      for (const tag of book.tags ?? []) {
+        db.prepare("INSERT INTO books_tags_link (book, tag) VALUES (?, ?)").run(book.id, insertId("INSERT INTO tags (name) VALUES (?)", tag));
+      }
+      db.prepare("INSERT INTO books_languages_link (book, lang_code, item_order) VALUES (?, 1, 0)").run(book.id);
+      if (book.isbn) db.prepare("INSERT INTO identifiers (book, type, val) VALUES (?, 'isbn', ?)").run(book.id, book.isbn);
+      if (book.citekey) db.prepare("INSERT INTO identifiers (book, type, val) VALUES (?, 'citekey', ?)").run(book.id, book.citekey);
+      fs.mkdirSync(path.join(libraryRoot, folder), { recursive: true });
+      for (const [format, data] of Object.entries(book.files ?? {})) {
+        const name = `${book.title} - ${author}`;
+        db.prepare("INSERT INTO data (book, format, name) VALUES (?, ?, ?)").run(book.id, format.toUpperCase(), name);
+        fs.writeFileSync(path.join(libraryRoot, folder, `${name}.${format}`), data);
+      }
     }
-    for (const tag of book.tags ?? []) {
-      db.prepare("INSERT INTO books_tags_link (book, tag) VALUES (?, ?)").run(book.id, insertId("INSERT INTO tags (name) VALUES (?)", tag));
-    }
-    db.prepare("INSERT INTO books_languages_link (book, lang_code, item_order) VALUES (?, 1, 0)").run(book.id);
-    if (book.isbn) db.prepare("INSERT INTO identifiers (book, type, val) VALUES (?, 'isbn', ?)").run(book.id, book.isbn);
-    if (book.citekey) db.prepare("INSERT INTO identifiers (book, type, val) VALUES (?, 'citekey', ?)").run(book.id, book.citekey);
-    fs.mkdirSync(path.join(libraryRoot, folder), { recursive: true });
-    for (const [format, data] of Object.entries(book.files ?? {})) {
-      const name = `${book.title} - ${author}`;
-      db.prepare("INSERT INTO data (book, format, name) VALUES (?, ?, ?)").run(book.id, format.toUpperCase(), name);
-      fs.writeFileSync(path.join(libraryRoot, folder, `${name}.${format}`), data);
-    }
-  }
+  })();
   db.close();
 }
 
