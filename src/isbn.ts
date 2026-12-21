@@ -3,14 +3,19 @@
  * get_isbnlike + canonical, without the Python dependency).
  */
 
-/** Strips hyphens, spaces, and an "ISBN" prefix; returns the digits if the ISBN-10 or ISBN-13 check digit holds. */
+/**
+ * Strips hyphens, spaces, and an "ISBN" prefix; returns the digits if the ISBN-10 or ISBN-13 check digit holds.
+ * Placeholders that pass the check are refused: an ISBN-13 must start 978 or 979 (so "0000000000000" fails), and an
+ * ISBN-10 of one repeated digit ("0000000000", "1111111111") always sums to a multiple of 11.
+ */
 export function validIsbn(raw: string): string | null {
   const isbn = raw.replace(/^isbn(-1[03])?:?/i, "").replace(/[\s\-‐‑–]/g, "").toUpperCase();
+  if (/^(\d)\1{9}$/.test(isbn)) return null;
   if (/^\d{9}[\dX]$/.test(isbn)) {
     const sum = [...isbn].reduce((total, c, i) => total + (c === "X" ? 10 : Number(c)) * (10 - i), 0);
     return sum % 11 === 0 ? isbn : null;
   }
-  if (/^\d{13}$/.test(isbn)) {
+  if (/^97[89]\d{10}$/.test(isbn)) {
     const sum = [...isbn].reduce((total, c, i) => total + Number(c) * (i % 2 ? 3 : 1), 0);
     return sum % 10 === 0 ? isbn : null;
   }
@@ -68,7 +73,7 @@ function isbnInRun(run: string): { isbn: string; offset: number; length: number 
 }
 
 /** Bump when findPrintedIsbns changes, so the indexer recomputes stored candidates (no re-extraction). */
-export const ISBN_SCAN_VERSION = 2;
+export const ISBN_SCAN_VERSION = 3;
 
 /**
  * The binding printed for one ISBN, checked in this order: a parenthetical right after it

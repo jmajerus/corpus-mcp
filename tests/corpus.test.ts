@@ -205,6 +205,10 @@ describe("tools", () => {
     expect(validIsbn("080442957X")).toBe("080442957X");
     expect(validIsbn("9780306406158")).toBeNull();
     expect(validIsbn("not an isbn")).toBeNull();
+    // Placeholders that pass the check digit: no 978/979 prefix, or one digit repeated.
+    expect(validIsbn("0000000000000")).toBeNull();
+    expect(validIsbn("0000000000")).toBeNull();
+    expect(validIsbn("1111111111")).toBeNull();
   });
 
   it("escapes plain queries for FTS5", () => {
