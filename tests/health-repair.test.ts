@@ -1,0 +1,195 @@
+import Database from "better-sqlite3";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { loadConfig, type Config } from "../src/config.js";
+import { openDatabase } from "../src/db.js";
+import { openDataStore, queryChanges } from "../src/data.js";
+import { latestHealthReport } from "../src/health.js";
+import { repairPlan, stageHealthFolder } from "../src/health-repair.js";
+import { scanLibraries } from "../src/indexer.js";
+import { JobRunner } from "../src/jobs.js";
+import type { Corpus } from "../src/tools.js";
+import { listStagedUploads } from "../src/upload.js";
+import { Vocabulary } from "../src/vocabulary.js";
+import { makeEpub, makeLibrary, makePdf, tempDir } from "./fixtures.js";
+
+// Library health repairs: the plan worked out from the latest report (src/health-repair.ts), the job that previews
+// and applies it, and tools/calibre-health-repair.py, which checks each repair again on the Calibre-Web host.
+
+const check = new URL("../tools/calibre-health.py", import.meta.url).pathname;
+const repair = new URL("../tools/calibre-health-repair.py", import.meta.url).pathname;
+const pdf = makePdf({ pages: [["A synthetic book for the health check"]] });
+const lostEpub = makeEpub("Lost Book", [{ title: "One", paragraphs: ["A book only this folder has."] }]);
+let root: string, lib: string, appDb: string, backups: string, pyRoot: string, c: Corpus, config: Config;
+
+beforeEach(() => {
+  root = tempDir();
+  makeLibrary(root, "main", [
+    { id: 1, title: "Kept", authors: ["Ann Author"], files: { pdf } },
+    { id: 2, title: "Broken", authors: ["Ann Author"], files: { pdf } },
+  ]);
+  lib = path.join(root, "main");
+  backups = path.join(root, ".corpus-backups", "main");
+  config = loadConfig({ CORPUS_BOOKS_ROOT: root, CORPUS_LIBRARIES: "main", CORPUS_DB: path.join(root, "corpus.db"), CORPUS_DATA_DB: path.join(root, "data.db") });
+  c = { db: openDatabase(config.dbPath), data: openDataStore(config.dataDbPath), booksRoot: root,
+    vocabulary: new Vocabulary(JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "vocabulary.json"), "utf8"))) };
+  scanLibraries(config, c.db);
+  // After the index: record 2's folder is gone (an interrupted rename), so the index still pairs it with book 1.
+  fs.rmSync(path.join(lib, "Ann Author", "Broken (2)"), { recursive: true });
+  fs.mkdirSync(path.join(lib, "Ann Author", "Kept (41)"));
+  fs.writeFileSync(path.join(lib, "Ann Author", "Kept (41)", "Kept - Ann Author.pdf"), pdf);
+  fs.mkdirSync(path.join(lib, "Unknown", "Lost Book (612)"), { recursive: true });
+  fs.writeFileSync(path.join(lib, "Unknown", "Lost Book (612)", "Lost Book.epub"), lostEpub);
+  fs.writeFileSync(path.join(lib, "Unknown", "Lost Book (612)", "Lost Book.kfx"), "only on the Calibre-Web host");
+  fs.mkdirSync(path.join(lib, "Unknown", "Cover Only (7)"));
+  fs.writeFileSync(path.join(lib, "Unknown", "Cover Only (7)", "cover.jpg"), "jpg");
+  fs.writeFileSync(path.join(lib, "metadata.db.before-upload-20261115"), "corpus backup");
+  fs.mkdirSync(path.join(lib, "metadata.db.before-duplicates-1.files"));
+  fs.writeFileSync(path.join(lib, "metadata.db.before-duplicates-1.files", "app.db"), "x");
+  appDb = path.join(root, "app.db");
+  const app = new Database(appDb);
+  app.exec("CREATE TABLE book_shelf_link (id INTEGER PRIMARY KEY, book_id INTEGER, shelf INTEGER); INSERT INTO book_shelf_link (book_id, shelf) VALUES (1, 1);");
+  app.close();
+  // Calibre's API over the fixture's metadata.db, as much of it as the repair script uses.
+  pyRoot = path.join(root, "py");
+  for (const d of ["calibre", "calibre/db"]) { fs.mkdirSync(path.join(pyRoot, d), { recursive: true }); fs.writeFileSync(path.join(pyRoot, d, "__init__.py"), ""); }
+  fs.writeFileSync(path.join(pyRoot, "calibre/db/legacy.py"), `from contextlib import nullcontext
+import pathlib, sqlite3
+class LibraryDatabase:
+ def __init__(self, library):
+  self.db = sqlite3.connect(str(pathlib.Path(library) / 'metadata.db')); self.new_api = self; self.write_lock = nullcontext()
+ def close(self): self.db.commit(); self.db.close()
+ def has_id(self, i): return self.db.execute('SELECT 1 FROM books WHERE id = ?', (i,)).fetchone() is not None
+ def field_for(self, f, i): return self.db.execute(f'SELECT {f} FROM books WHERE id = ?', (i,)).fetchone()[0]
+ def remove_books(self, ids, permanent=False): self.db.executemany('DELETE FROM books WHERE id = ?', [(i,) for i in ids])
+`);
+});
+
+afterEach(() => {
+  c.db.close(); c.data.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const runCheck = () => {
+  const out = spawnSync("python3", ["-I", check, lib, "--app-db", appDb, "--backups", backups], { encoding: "utf8" });
+  expect(out.status, out.stderr).toBe(0);
+  return out.stdout;
+};
+const runRepair = (plan: unknown) => spawnSync("python3", ["-B", repair, lib, appDb, "--apply"], {
+  input: JSON.stringify(plan), encoding: "utf8", env: { ...process.env, PYTHONPATH: pyRoot, CORPUS_BACKUP_DIR: backups } });
+const events = (out: string) => out.split("\n").filter(l => l.startsWith("@@change ")).map(l => JSON.parse(l.slice(9)));
+const commands = {
+  refresh: async () => { scanLibraries(config, c.db); },
+  calibre: async (command: string, stdin: string | undefined, log: (text: string) => void) => {
+    const out = command === "health" ? { status: 0, stdout: runCheck(), stderr: "" } : runRepair(JSON.parse(stdin!));
+    log(out.stdout + out.stderr);
+    if (out.status !== 0) throw new Error(`${command} exited with ${out.status}`);
+  },
+};
+async function finished(r: JobRunner, id: number) {
+  for (let i = 0; i < 400 && r.get(id).status === "running"; i++) await new Promise((done) => setTimeout(done, 5));
+  return r.get(id);
+}
+const holding = () => {
+  const dir = path.join(root, ".corpus-holding", "main");
+  return fs.existsSync(dir) ? fs.readdirSync(dir).flatMap(stamp => fs.readdirSync(path.join(dir, stamp)).flatMap(a => fs.readdirSync(path.join(dir, stamp, a)).map(f => `${a}/${f}`))).sort() : [];
+};
+
+it("previews and applies repairs: backups out, folders aside, a broken record removed with its references moved to its copy", async () => {
+  c.data.prepare("INSERT INTO citekeys (calibre_uuid, citekey, book_id, title, pinned_at) VALUES ('uuid-2', 'broken2020', 'main:2', 'Broken', 'now')").run();
+  const r = new JobRunner(c, config, commands);
+  expect((await finished(r, r.start("health", "apply", {}, "me@example.com"))).status).toBe("succeeded");
+
+  // With no other copy chosen, its pinned citekey blocks the removal.
+  expect(repairPlan(c, config, { records: [{ book_id: "main:2" }] }).records[0].blockers).toEqual([expect.stringMatching(/saved references \(citekeys 1\)/)]);
+  expect(() => repairPlan(c, config, { folders: ["Ann Author/Kept (1)"] })).toThrow(/did not list the folder/);
+  expect(() => repairPlan(c, config, { records: [{ book_id: "main:1" }] })).toThrow(/did not list main:1/);
+  expect(() => repairPlan(c, config, { records: [{ book_id: "main:2", keeper: "main:9" }] })).toThrow(/not one of the other copies/);
+
+  const preview = await finished(r, r.start("repair", "preview", { repair: { backups: true,
+    folders: ["Ann Author/Kept (41)", "Unknown/Cover Only (7)", "Unknown/Lost Book (612)"], records: [{ book_id: "main:2", keeper: "main:1" }] } }, "me@example.com"));
+  expect(preview.status, preview.log).toBe("succeeded");
+  expect(preview.items.map(it => it.repair_review?.action)).toEqual(["backups", "folder", "folder", "folder", "record"]);
+  expect(preview.items[4].repair_review).toMatchObject({ book_id: "main:2", references: { citekeys: 1 }, keeper: { book_id: "main:1", title: "Kept" }, blockers: [] });
+  // Nothing changed yet.
+  expect(fs.existsSync(path.join(lib, "Ann Author", "Kept (41)"))).toBe(true);
+
+  const apply = await finished(r, r.start("repair", "apply", { previewOf: preview.id }, "me@example.com"));
+  expect(apply.status, apply.log).toBe("succeeded");
+  expect(apply.items.map(it => Object.keys(it).find(k => /_(moved|removed|skipped)$/.test(k)))).toEqual(["backups_moved", "folder_moved", "folder_moved", "folder_moved", "record_removed"]);
+  expect(fs.readdirSync(lib).filter(n => n.startsWith("metadata.db.before-"))).toEqual([]);
+  expect(fs.readdirSync(backups)).toEqual(expect.arrayContaining(["metadata.db.before-upload-20261115", "metadata.db.before-duplicates-1.files"]));
+  expect(holding()).toEqual(["Ann Author/Kept (41)", "Unknown/Cover Only (7)", "Unknown/Lost Book (612)"]);
+  // The Unknown author folder held only those two, so it went too; Ann Author still has book 1.
+  expect(fs.existsSync(path.join(lib, "Unknown"))).toBe(false);
+  const meta = new Database(path.join(lib, "metadata.db"), { readonly: true });
+  expect(meta.prepare("SELECT id FROM books ORDER BY id").pluck().all()).toEqual([1]);
+  meta.close();
+  // The citekey followed the record to book 1, and its old UUID now leads there.
+  expect(c.data.prepare("SELECT calibre_uuid, book_id FROM citekeys WHERE citekey = 'broken2020'").get()).toEqual({ calibre_uuid: "uuid-1", book_id: "main:1" });
+  expect(c.data.prepare("SELECT uuid, reason FROM book_aliases WHERE old_uuid = 'uuid-2'").get()).toEqual({ uuid: "uuid-1", reason: "broken_record_removed" });
+  // A folder belongs to no book (its id, 41 or 7, may be another book's); the record does.
+  const changes = queryChanges(c.data, { job: apply.id }).rows as { kind: string; book_id: string | null; title: string }[];
+  expect(changes.map(x => [x.kind, x.book_id]).sort()).toEqual([["backups_moved", null], ["filing_moved", "main:1"], ["folder_moved_aside", null], ["folder_moved_aside", null], ["folder_moved_aside", null], ["record_removed", "main:2"]].sort());
+  // The apply checked the library again afterwards: nothing left to repair.
+  const after = latestHealthReport(c.data)!;
+  expect(after.job_id).toBe(apply.id);
+  expect(after.report.counts).toMatchObject({ records_missing: 0, orphans: 0, corpus_backups: 0 });
+});
+
+it("checks each repair again on the host and leaves alone what changed since the check", () => {
+  fs.writeFileSync(path.join(lib, "Ann Author", "Kept (41)", "notes.pdf"), "a file added since the check");
+  const app = new Database(appDb);
+  app.prepare("INSERT INTO book_shelf_link (book_id, shelf) VALUES (2, 3)").run();
+  app.close();
+  const out = runRepair({ library: "main", backups: false,
+    folders: [
+      { path: "Ann Author/Kept (41)", id: 41, kind: "leftover", files: [{ file: "Kept - Ann Author.pdf", bytes: pdf.length }] },
+      // Book 1's own folder: a record points to it.
+      { path: "Ann Author/Kept (1)", id: 1, kind: "leftover", files: [{ file: "Kept - Ann Author.pdf", bytes: pdf.length }] },
+      { path: "Unknown/Gone (9)", id: 9, kind: "empty", files: [] },
+    ],
+    records: [{ calibre_id: 2, uuid: "uuid-2", title: "Broken" }, { calibre_id: 1, uuid: "uuid-1", title: "Kept" }, { calibre_id: 5, uuid: "uuid-5", title: "Never" }] });
+  expect(out.status, out.stderr).toBe(0);
+  expect(events(out.stdout)).toEqual([
+    expect.objectContaining({ calibre_id: 41, folder_skipped: { path: "Ann Author/Kept (41)", reason: expect.stringMatching(/files changed since the check/) } }),
+    expect.objectContaining({ calibre_id: 1, folder_skipped: { path: "Ann Author/Kept (1)", reason: "A record points to this folder now." } }),
+    expect.objectContaining({ calibre_id: 9, folder_skipped: { path: "Unknown/Gone (9)", reason: "The folder is no longer there." } }),
+    expect.objectContaining({ calibre_id: 2, record_skipped: "Calibre-Web still links to it: book_shelf_link (1)." }),
+    expect.objectContaining({ calibre_id: 1, record_skipped: "Its folder is back on disk. Check again." }),
+    expect.objectContaining({ calibre_id: 5, record_skipped: "The record is no longer in Calibre under this id." }),
+  ]);
+  expect(fs.existsSync(path.join(lib, "Ann Author", "Kept (41)", "Kept - Ann Author.pdf"))).toBe(true);
+  // metadata.db was backed up before any record was considered.
+  expect(fs.readdirSync(backups).some(n => n.startsWith("metadata.db.before-repair-"))).toBe(true);
+});
+
+it("refuses a plan naming anything but a book folder, before touching anything", () => {
+  for (const p of ["../outside (1)", "Ann Author", "Ann Author/Kept (41)/deeper", ".caltrash/Kept (41)", "Ann Author/Kept"]) {
+    const out = runRepair({ library: "main", folders: [{ path: p, id: 41, kind: "leftover", files: [] }] });
+    expect(out.status, p).toBe(1);
+    expect(out.stderr).toMatch(/Not a book folder|not as the check listed it/);
+  }
+  expect(runRepair({ library: "main" }).stderr).toMatch(/nothing to do/);
+  expect(fs.existsSync(path.join(lib, "Ann Author", "Kept (41)"))).toBe(true);
+});
+
+it("stages a lost folder's files from corpus-mcp's copy of the library, leaving out what it can't", async () => {
+  fs.writeFileSync(path.join(lib, "Unknown", "Lost Book (612)", "copy.pdf"), pdf);
+  fs.writeFileSync(path.join(lib, "Unknown", "Lost Book (612)", "notes.md"), "notes");
+  const r = new JobRunner(c, config, commands);
+  await finished(r, r.start("health", "apply", {}, "me@example.com"));
+  // corpus-mcp's copy keeps only PDF, EPUB, MOBI and AZW3 files (here the copy is the library itself).
+  fs.rmSync(path.join(lib, "Unknown", "Lost Book (612)", "Lost Book.kfx"));
+  const out = stageHealthFolder(c, config, "Unknown/Lost Book (612)", "me@example.com");
+  expect(out.staged.map(x => x.file)).toEqual(["Lost Book.epub"]);
+  expect(out.skipped).toEqual([
+    { file: "Lost Book.kfx", reason: expect.stringMatching(/Not in corpus-mcp's copy/) },
+    { file: "copy.pdf", reason: "The library already has this file." },
+    { file: "notes.md", reason: "Not an e-book file the Upload page takes." },
+  ]);
+  expect(listStagedUploads(c, config).items.map(f => f.filename)).toEqual(["Lost Book.epub"]);
+  expect(() => stageHealthFolder(c, config, "Ann Author/Kept (41)")).toThrow(/Only a lost folder/);
+});

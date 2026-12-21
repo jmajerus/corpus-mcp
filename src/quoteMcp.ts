@@ -112,6 +112,13 @@ function readerAnswer(r: { status: number; body: Record<string, unknown> }) {
   throw new QuoteMcpError(`quote-mcp answered ${r.status}${typeof b.error === "string" ? ` (${b.error})` : ""}.`);
 }
 
+/** How many quotes quote-mcp keeps for a book, by its Calibre UUID. Fails closed when quote-mcp cannot be asked. */
+export async function bookQuoteCount(base: string, uuid: string): Promise<number> {
+  const r = await call(base, "GET", `/api/corpus/quotes?book=${encodeURIComponent(uuid)}`);
+  if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError("Could not ask quote-mcp whether the record has quotes. Try again.");
+  return r.body.quotes.length;
+}
+
 /**
  * Before a duplicate is trashed: every quote quote-mcp has checked against it can follow it to the keeper.
  * A quote with no anchor needs nothing here (its book resolves to the keeper through book_aliases). One

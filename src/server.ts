@@ -20,6 +20,7 @@ import { INTAKE_HTML } from "./web/intake.js";
 import { OPEN_BOOKS_HTML } from "./web/open-books.js";
 import { HEALTH_HTML } from "./web/health.js";
 import { healthView, latestHealthReport } from "./health.js";
+import { type RepairSelection, stageHealthFolder } from "./health-repair.js";
 import { UPLOAD_HTML } from "./web/upload.js";
 import { metadataCitekeyPreview } from "./metadata-repair.js";
 import { adminMetrics } from "./admin.js";
@@ -594,6 +595,23 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
         limit: p.has("limit") ? Number(p.get("limit")) : undefined,
         offset: p.has("offset") ? Number(p.get("offset")) : undefined,
       }));
+    }
+    else if (req.method === "POST" && path === "/api/health/repair") {
+      // A preview of the repairs ticked on the Library health page; worked out again from the latest report.
+      const by = await writer(); if (by === null) return;
+      const body = (await readJson(req)) as { backups?: unknown; folders?: unknown; records?: unknown };
+      const folders = body.folders ?? [], records = body.records ?? [];
+      if (!Array.isArray(folders) || folders.some(f => typeof f !== "string")) throw new ToolError("folders must be a list of folder paths.");
+      if (!Array.isArray(records) || records.some(r => !r || typeof r !== "object" || typeof (r as { book_id?: unknown }).book_id !== "string"
+        || ((r as { keeper?: unknown }).keeper != null && typeof (r as { keeper?: unknown }).keeper !== "string"))) throw new ToolError("records must be a list of { book_id, keeper }.");
+      const repair: RepairSelection = { backups: body.backups === true, folders: folders as string[], records: records as RepairSelection["records"] };
+      sendJson(res, 202, { id: runner.start("repair", "preview", { repair }, by) });
+    }
+    else if (req.method === "POST" && path === "/api/health/stage") {
+      const by = await writer(); if (by === null) return;
+      const body = (await readJson(req)) as { path?: unknown };
+      if (typeof body.path !== "string" || !body.path) throw new ToolError("Name the folder to stage.");
+      sendJson(res, 200, stageHealthFolder(c, config, body.path, by));
     }
     else if (req.method === "GET" && path === "/api/enrichment") sendJson(res, 200, enrichmentReport(c, config));
     else if (req.method === "POST" && path === "/api/enrichment/fill") {

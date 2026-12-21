@@ -58,13 +58,14 @@ async function load() {
   const actions = [];
   const reviews = items.filter(it => it.duplicate_review), clean = reviews.filter(it => !it.duplicate_review.blockers.length);
   const uploads = items.filter(it => it.upload_review), cleanUploads = uploads.filter(it => !it.upload_review.blockers.length);
-  const applicable = reviews.length ? clean.length > 0 : uploads.length ? cleanUploads.length > 0 : !nothing;
+  const repairs = items.filter(it => it.repair_review), cleanRepairs = repairs.filter(it => !(it.repair_review.blockers || []).length);
+  const applicable = reviews.length ? clean.length > 0 : uploads.length ? cleanUploads.length > 0 : repairs.length ? cleanRepairs.length > 0 : !nothing;
   const applyLabel = reviews.length > 1
     ? "Apply " + num(clean.length) + " of " + num(reviews.length) + " groups"
     : uploads.length > 1
     ? "Apply " + num(cleanUploads.length) + " of " + num(uploads.length) + " uploads"
     : "Apply this preview";
-  if (j.mode === "preview" && j.status === "succeeded" && applicable) actions.push('<button type="button" class="primary" id="apply"' + (canWrite ? "" : " disabled") + ">" + applyLabel + "</button>" + (reviews.length && clean.length < reviews.length ? ' <span class="note">Groups with blockers are skipped.</span>' : "") + (uploads.length && cleanUploads.length < uploads.length ? ' <span class="note">Files with blockers are skipped.</span>' : ""));
+  if (j.mode === "preview" && j.status === "succeeded" && applicable) actions.push('<button type="button" class="primary" id="apply"' + (canWrite ? "" : " disabled") + ">" + applyLabel + "</button>" + (reviews.length && clean.length < reviews.length ? ' <span class="note">Groups with blockers are skipped.</span>' : "") + (uploads.length && cleanUploads.length < uploads.length ? ' <span class="note">Files with blockers are skipped.</span>' : "") + (repairs.length && cleanRepairs.length < repairs.length ? ' <span class="note">Records with blockers are left as they are.</span>' : ""));
   if (j.mode === "preview" && j.status === "succeeded" && reviews.length && !clean.length) actions.push('<span class="note">Every group has blockers; resolve them and preview again.</span>');
   if (j.mode === "preview" && j.status === "succeeded" && uploads.length && !cleanUploads.length) actions.push('<span class="note">Every file has blockers; resolve them and preview again.</span>');
   if (j.mode === "preview" && nothing) actions.push('<span class="note">Nothing to apply.</span>');
@@ -74,8 +75,8 @@ async function load() {
   const calibreLink = (bookId,label) => j.calibre_web_url ? '<a href="'+esc((j.calibre_web_url.endsWith('/') ? j.calibre_web_url.slice(0,-1) : j.calibre_web_url)+'/book/'+bookId)+'" target="_blank" rel="noopener">'+esc(label)+'</a>' : '';
   const library = (j.params && j.params.plan && j.params.plan.library) || "main";
   document.getElementById("items").innerHTML = items.length
-    ? "<h2>" + num(items.length) + " book" + (items.length === 1 ? "" : "s") + (j.mode === "preview" ? " would change" : " changed") + '</h2><div class="scroll"><table><thead><tr><th>Book</th><th>Changes</th></tr></thead><tbody>' +
-      items.map((it) => "<tr><td>" + (it.calibre_id ? bookLink(library + ":" + it.calibre_id, it.title) + '<br><span class="note">' + esc(library + ":" + it.calibre_id) + "</span>" : "<strong>" + esc(it.title) + '</strong><br><span class="note">new book in ' + esc(library) + "</span>") + "</td><td>" +
+    ? "<h2>" + num(items.length) + (j.kind === "repair" ? " item" : " book") + (items.length === 1 ? "" : "s") + (j.mode === "preview" ? " would change" : " changed") + '</h2><div class="scroll"><table><thead><tr><th>Book</th><th>Changes</th></tr></thead><tbody>' +
+      items.map((it) => "<tr><td>" + (notBook(it) ? "<strong>" + esc(it.title) + "</strong>" + (repairPath(it) ? '<br><span class="note path">' + esc(repairPath(it)) + "</span>" : "") : it.calibre_id ? bookLink(library + ":" + it.calibre_id, it.title) + '<br><span class="note">' + esc(library + ":" + it.calibre_id) + "</span>" : "<strong>" + esc(it.title) + '</strong><br><span class="note">new book in ' + esc(library) + "</span>") + "</td><td>" +
         (it.added || []).map((t) => '<span class="chg add" title="' + esc(t) + '"><b>+</b>' + esc(LABELS.get(t) || t) + "</span>").join("") +
         (it.removed || []).map((t) => '<span class="chg del" title="' + esc(t) + '"><b>−</b>' + esc(LABELS.get(t) || t) + "</span>").join("") +
         (it.duplicate_review ? duplicateReview(it.duplicate_review, library, calibreLink, ((j.params && j.params.contents) || {})[it.duplicate_review.plan.keep.id]) : '') +
@@ -91,6 +92,13 @@ async function load() {
         (it.cover_found ? coverReview(it, library, j.mode) : "") +
         (it.cover_set ? '<p>Cover set from ' + esc(it.cover_set.source === "otl" ? "the Open Textbook Library" : it.cover_set.source) + ' (' + esc(it.cover_set.label) + '). Previous cover saved in ' + esc(it.cover_set.backup) + '</p>' : "") +
         (it.cover_skipped ? '<p class="status-failed">Cover not set: ' + esc(it.cover_skipped) + '</p>' : "") +
+        (it.repair_review ? repairReview(it.repair_review, library) : "") +
+        (it.backups_moved ? '<p>' + esc(plural(it.backups_moved.count, "backup")) + ' (' + esc(bytes(it.backups_moved.bytes)) + ') moved to <span class="path">' + esc(it.backups_moved.to) + '</span>' + (it.backups_moved.skipped ? '; ' + esc(plural(it.backups_moved.skipped, "backup")) + ' left in place, a file of that name already being there' : '') + '.</p>' : "") +
+        (it.backups_skipped ? '<p class="status-failed">Backups not moved: ' + esc(it.backups_skipped) + '</p>' : "") +
+        (it.folder_moved ? '<p>Moved aside to <span class="path">' + esc(it.folder_moved.to) + '</span> (' + esc(bytes(it.folder_moved.bytes)) + ').</p>' : "") +
+        (it.folder_skipped ? '<p class="status-failed">Left in place: ' + esc(it.folder_skipped.reason) + '</p>' : "") +
+        (it.record_removed ? '<p>Removed from metadata.db. Backup: ' + esc(it.record_removed.backup) + '</p>' : "") +
+        (it.record_skipped ? '<p class="status-failed">Not removed: ' + esc(it.record_skipped) + '</p>' : "") +
         (it.metadata_fill ? fillReview(it.metadata_fill) : "") +
         (it.metadata_filled ? '<p>' + Object.entries(it.metadata_filled.after).map(([k, v]) => '<span class="chg add"><b>+</b>' + esc(FILL_FIELDS[k] || k) + ': ' + esc(Array.isArray(v) ? v.join("; ") : v) + '</span>').join(" ") + '</p>' : "") +
         (it.metadata_fill_skipped ? '<p class="status-failed">Not filled: ' + esc(it.metadata_fill_skipped) + '</p>' : "") +
@@ -118,6 +126,19 @@ function duplicateReview(r, library, calibreLink, contents) {
     ((contents && contents.notes) || []).map(w => '<p class="note">' + esc(w) + '</p>').join('') +
     r.blockers.map(b => '<p class="status-failed">' + esc(b) + '</p>').join('') +
     (members.length > 1 ? '<details><summary>Compare source metadata and formats</summary><div class="scroll"><table><thead><tr><th>Field</th>' + members.map((m, i) => '<th>' + (i ? 'Duplicate ' : 'Keeper ') + esc(m.id) + '</th>').join('') + '</tr></thead><tbody>' + ['title','authors','pubdate','publisher','comments','series','languages','rating','tags','identifiers'].map(k => '<tr><th>' + esc(k) + '</th>' + members.map(m => '<td>' + esc(JSON.stringify(m.values[k] ?? '')) + '</td>').join('') + '</tr>').join('') + '<tr><th>formats</th>' + members.map(m => '<td>' + esc(Object.keys(m.formats).join(', ')) + '</td>').join('') + '</tr></tbody></table></div><p>The keeper’s populated fields take precedence. Missing descriptive fields and identifiers are copied from the first duplicate that has them.</p></details>' : '') + '</div>';
+}
+
+// Library health repairs: a folder or the backups belong to no book (a folder's id may be another book's).
+const notBook = (it) => (it.repair_review && it.repair_review.action !== "record") || it.folder_moved || it.folder_skipped || it.backups_moved || it.backups_skipped;
+const repairPath = (it) => (it.repair_review && it.repair_review.path) || (it.folder_moved && it.folder_moved.path) || (it.folder_skipped && it.folder_skipped.path) || "";
+const plural = (n, one) => num(n) + " " + one + (n === 1 ? "" : "s");
+const FOLDER_KINDS = { leftover: "leftover: every book file is also a book in the library", lost: "lost: has files the library doesn't", empty: "no book files" };
+function repairReview(r, library) {
+  if (r.action === "backups") return '<p>Move ' + esc(plural(r.count, "corpus-mcp backup")) + ' (' + esc(bytes(r.bytes)) + ') out of the library folder' + (r.to ? ' to <span class="path">' + esc(r.to) + '</span>' : '') + '. That folder keeps the newest 20 backups and any from the last 30 days, so the next write job prunes the older ones.</p>';
+  if (r.action === "folder") return '<p>Move aside to the holding folder beside the library (' + esc(FOLDER_KINDS[r.kind] || r.kind) + ', ' + esc(bytes(r.bytes)) + ').</p>' + (r.files.length ? '<ul class="files">' + r.files.map(f => '<li>' + esc(f.file) + ' <span class="note">' + esc(bytes(f.bytes)) + '</span></li>').join('') + '</ul>' : '');
+  const refs = Object.entries(r.references || {}).map(([k, v]) => k.replace(/_/g, " ") + " " + v).join(", ");
+  return '<p>Remove the record from metadata.db; its folder is gone. ' + (r.keeper ? 'Its saved references' + (refs ? ' (' + esc(refs) + ')' : '') + ' move to ' + bookLink(r.keeper.book_id, r.keeper.title) + ' <span class="note">' + esc(r.keeper.book_id) + '</span>.' : refs ? '' : 'It has no saved references.') + '</p>'
+    + r.blockers.map(b => '<p class="status-failed">' + esc(b) + '</p>').join('');
 }
 
 const FILL_FIELDS = { isbn: "ISBN", year: "Year", authors: "Authors", publisher: "Publisher" };

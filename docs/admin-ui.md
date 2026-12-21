@@ -571,6 +571,8 @@ does not vacuum the database. It runs once a day, and whenever you choose
   files*. Each row says which book each file matches, and which record now has
   the folder's id, if any.
 - **Covers not recorded.** A `cover.jpg` that Calibre says the book lacks.
+  Calibre fixes these itself (*Library maintenance → Check library*, then
+  *Fix marked*), so the page has no action for them.
 - **Calibre-Web links to books that are gone.** Shelf memberships, reading
   status, bookmarks and the like for ids no record has. Calibre-Web stores only
   the id, so a link to an id Calibre has since given to a newer book points at
@@ -579,9 +581,32 @@ does not vacuum the database. It runs once a day, and whenever you choose
   still in the library folder from before they moved beside it, and the backup
   folder's size.
 
-The page is read-only for now. Actions to fix what it finds (move a leftover
-folder aside, re-add a lost book through Upload, remove a broken record, record
-a cover) come with their own previews.
+**Repairs.** Each is previewed as a job first; the apply checks every item
+again on the Calibre-Web host just before acting, leaves alone anything that
+changed since the check, writes a line on the Changes page, and then runs the
+check again. Nothing is deleted:
+
+- **Move old backups out of the library** (the Backups section): corpus-mcp's
+  `metadata.db.before-*` backups at the top of the library move to the backup
+  folder beside it. That folder keeps the newest 20 and any from the last 30
+  days, so the next write job prunes the older ones.
+- **Move folders aside** (Folders with no record): the ticked folders move to
+  `.corpus-holding/<library>/<time>/` beside the library, keeping their paths.
+  A folder moves only if no record points to it now and its book files are the
+  ones the check listed; a leftover folder also only if every book file still
+  matches a book in the library. Leftover and empty folders start ticked, lost
+  ones unticked. Empty author folders left behind are removed.
+- **Stage on Upload** (a lost folder): its book files that the library doesn't
+  have go to the Upload page, from corpus-mcp's copy of the library, and get its
+  duplicate check like any other file. That copy keeps only PDF, EPUB, MOBI and
+  AZW3 files, so a KFX is listed as left out.
+- **Remove broken records** (Records with missing files): only a record whose
+  whole folder is missing. Choose another copy to move its saved references to
+  (quote anchors, citekey, Zotero filing, tag proposal), as a duplicate merge
+  moves them; its old UUID then leads to that copy. With no other copy, a record
+  that has saved references or quote-mcp quotes is left as it is. The apply
+  backs up `metadata.db`, and skips a record Calibre-Web still links to (a
+  shelf, reading status) or whose folder is back.
 
 ### Reviewing duplicates
 

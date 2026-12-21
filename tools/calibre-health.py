@@ -8,7 +8,7 @@ split (the library itself by default).
 
 Runs on the Calibre-Web host through corpus-source.sh's "health" command (corpus-mcp's Library
 health page). It never writes: metadata.db and app.db are opened read-only, and the library is only
-listed and read. Unlike `calibredb check_library`, it does not vacuum metadata.db.
+listed and read. calibre-health-repair.py, the page's repairs, imports its helpers. Unlike `calibredb check_library`, it does not vacuum metadata.db.
 
 Prints one line, "@@health " followed by JSON:
   records_missing   records whose folder, format files or cover are missing on disk
@@ -68,6 +68,49 @@ def capped(items):
     return items[:LIMIT]
 
 
+def load_records(catalogue):
+    """Every record in metadata.db (opened read-only): id, title, path, uuid, has_cover and format files."""
+    db = sqlite3.connect(f'file:{catalogue / "metadata.db"}?mode=ro', uri=True)
+    columns = {r[1] for r in db.execute('PRAGMA table_info(books)')}
+    has_cover = 'has_cover' in columns
+    records = {}
+    for row in db.execute(f'SELECT id, title, path, uuid{", has_cover" if has_cover else ""} FROM books ORDER BY id'):
+        records[row[0]] = {'id': row[0], 'title': row[1], 'path': row[2], 'uuid': row[3], 'has_cover': bool(row[4]) if has_cover else None, 'formats': []}
+    for book, fmt, name in db.execute('SELECT book, format, name FROM data ORDER BY book, format'):
+        if book in records:
+            records[book]['formats'].append({'format': fmt, 'file': f'{name}.{fmt.lower()}'})
+    db.close()
+    return records
+
+
+def record_files_by_size(records, library):
+    """Every record format file on disk, by size: what an orphan folder's files are matched against."""
+    by_size = {}
+    for r in records.values():
+        folder = library / r['path']
+        for f in r['formats']:
+            file = folder / f['file']
+            if file.is_file():
+                by_size.setdefault(file.stat().st_size, []).append((r['id'], f['format'], file))
+    return by_size
+
+
+def file_matches(file, by_size):
+    """The record format files with the same bytes as `file`: same size, then same SHA-256."""
+    size = file.stat().st_size
+    return [{'id': i, 'format': fmt} for i, fmt, other in by_size.get(size, []) if sha256(other) == sha256(file)]
+
+
+def orphan_book_files(folder, by_size):
+    """An orphan folder's book files (not cover.jpg or metadata.opf), each with the record files it matches."""
+    return [{'file': str(file.relative_to(folder)), 'bytes': file.stat().st_size, 'matches': file_matches(file, by_size)}
+            for file in files_in(folder) if file.name not in NOT_BOOK_FILES]
+
+
+def orphan_kind(book_files):
+    return 'empty' if not book_files else 'leftover' if all(f['matches'] for f in book_files) else 'lost'
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('library', type=pathlib.Path)
@@ -79,43 +122,24 @@ def main():
     # Where the book folders are: beside metadata.db, or Calibre-Web's split book files folder.
     library = (args.books or args.library).resolve()
 
-    db = sqlite3.connect(f'file:{catalogue / "metadata.db"}?mode=ro', uri=True)
-    columns = {r[1] for r in db.execute('PRAGMA table_info(books)')}
-    has_cover = 'has_cover' in columns
-    records = {}
-    for row in db.execute(f'SELECT id, title, path, uuid{", has_cover" if has_cover else ""} FROM books ORDER BY id'):
-        records[row[0]] = {'id': row[0], 'title': row[1], 'path': row[2], 'uuid': row[3], 'has_cover': bool(row[4]) if has_cover else None, 'formats': []}
-    for book, fmt, name in db.execute('SELECT book, format, name FROM data ORDER BY book, format'):
-        if book in records:
-            records[book]['formats'].append({'format': fmt, 'file': f'{name}.{fmt.lower()}'})
-    db.close()
+    records = load_records(catalogue)
     by_path = {r['path']: r for r in records.values()}
 
     # Records against the disk, and every record format file by size, to match orphan files against.
-    records_missing, cover_unflagged, by_size = [], [], {}
+    records_missing, cover_unflagged, by_size = [], [], record_files_by_size(records, library)
     for r in records.values():
         folder = library / r['path']
         if not folder.is_dir():
             records_missing.append({'id': r['id'], 'uuid': r['uuid'], 'title': r['title'], 'path': r['path'], 'folder_missing': True,
                                     'formats_missing': [f['format'] for f in r['formats']], 'cover_missing': bool(r['has_cover'])})
             continue
-        missing = []
-        for f in r['formats']:
-            file = folder / f['file']
-            if file.is_file():
-                by_size.setdefault(file.stat().st_size, []).append((r['id'], f['format'], file))
-            else:
-                missing.append(f['format'])
+        missing = [f['format'] for f in r['formats'] if not (folder / f['file']).is_file()]
         cover = (folder / 'cover.jpg').is_file()
         if missing or (r['has_cover'] and not cover):
             records_missing.append({'id': r['id'], 'uuid': r['uuid'], 'title': r['title'], 'path': r['path'], 'folder_missing': False,
                                     'formats_missing': missing, 'cover_missing': bool(r['has_cover'] and not cover)})
         if r['has_cover'] is False and cover:
             cover_unflagged.append({'id': r['id'], 'title': r['title'], 'path': r['path']})
-
-    def matches(file):
-        size = file.stat().st_size
-        return [{'id': i, 'format': fmt} for i, fmt, other in by_size.get(size, []) if sha256(other) == sha256(file)]
 
     orphans, strays, corpus_backups = [], [], []
     for top in sorted(library.iterdir(), key=lambda p: p.name):
@@ -137,12 +161,8 @@ def main():
                 strays.append({'path': rel, 'kind': 'folder' if entry.is_dir() else 'file', 'bytes': size_of(entry)})
                 continue
             book_id = int(m.group(1))
-            book_files = []
-            for file in files_in(entry):
-                if file.name in NOT_BOOK_FILES:
-                    continue
-                book_files.append({'file': str(file.relative_to(entry)), 'bytes': file.stat().st_size, 'matches': matches(file)})
-            kind = 'empty' if not book_files else 'leftover' if all(f['matches'] for f in book_files) else 'lost'
+            book_files = orphan_book_files(entry, by_size)
+            kind = orphan_kind(book_files)
             record = records.get(book_id)
             orphans.append({'path': rel, 'id': book_id, 'kind': kind, 'files': book_files, 'bytes': size_of(entry),
                             'cover': (entry / 'cover.jpg').is_file(),
