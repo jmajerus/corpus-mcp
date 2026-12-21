@@ -91,6 +91,9 @@ async function load() {
         (it.cover_found ? coverReview(it, library, j.mode) : "") +
         (it.cover_set ? '<p>Cover set from ' + esc(it.cover_set.source === "otl" ? "the Open Textbook Library" : it.cover_set.source) + ' (' + esc(it.cover_set.label) + '). Previous cover saved in ' + esc(it.cover_set.backup) + '</p>' : "") +
         (it.cover_skipped ? '<p class="status-failed">Cover not set: ' + esc(it.cover_skipped) + '</p>' : "") +
+        (it.metadata_fill ? fillReview(it.metadata_fill) : "") +
+        (it.metadata_filled ? '<p>' + Object.entries(it.metadata_filled.after).map(([k, v]) => '<span class="chg add"><b>+</b>' + esc(FILL_FIELDS[k] || k) + ': ' + esc(Array.isArray(v) ? v.join("; ") : v) + '</span>').join(" ") + '</p>' : "") +
+        (it.metadata_fill_skipped ? '<p class="status-failed">Not filled: ' + esc(it.metadata_fill_skipped) + '</p>' : "") +
         (it.added_format ? '<span class="chg add"><b>+</b>' + esc(String(it.added_format).toUpperCase()) + " from " + esc(String(it.source_format).toUpperCase()) + "</span>" : "") +
         "</td></tr>").join("") + "</tbody></table></div>"
     : "";
@@ -115,6 +118,15 @@ function duplicateReview(r, library, calibreLink, contents) {
     ((contents && contents.notes) || []).map(w => '<p class="note">' + esc(w) + '</p>').join('') +
     r.blockers.map(b => '<p class="status-failed">' + esc(b) + '</p>').join('') +
     (members.length > 1 ? '<details><summary>Compare source metadata and formats</summary><div class="scroll"><table><thead><tr><th>Field</th>' + members.map((m, i) => '<th>' + (i ? 'Duplicate ' : 'Keeper ') + esc(m.id) + '</th>').join('') + '</tr></thead><tbody>' + ['title','authors','pubdate','publisher','comments','series','languages','rating','tags','identifiers'].map(k => '<tr><th>' + esc(k) + '</th>' + members.map(m => '<td>' + esc(JSON.stringify(m.values[k] ?? '')) + '</td>').join('') + '</tr>').join('') + '<tr><th>formats</th>' + members.map(m => '<td>' + esc(Object.keys(m.formats).join(', ')) + '</td>').join('') + '</tr></tbody></table></div><p>The keeper’s populated fields take precedence. Missing descriptive fields and identifiers are copied from the first duplicate that has them.</p></details>' : '') + '</div>';
+}
+
+const FILL_FIELDS = { isbn: "ISBN", year: "Year", authors: "Authors", publisher: "Publisher" };
+const FILL_SOURCES = { crossref: "Crossref", openlibrary: "Open Library", zotero: "Zotero", printed: "printed in the book" };
+function fillReview(f) {
+  const eds = new Set((f.editors || []).map(n => n.toLowerCase()));
+  return '<p>' + Object.entries(f.set).map(([k, v]) => '<span class="chg add"><b>+</b>' + esc(FILL_FIELDS[k] || k) + ': '
+    + (Array.isArray(v) ? v.map(n => esc(n) + (eds.has(n.toLowerCase()) ? ' (ed.)' : '')).join("; ") : esc(v))
+    + ' <span class="note">(' + esc(FILL_SOURCES[f.sources[k]] || f.sources[k] || '') + ')</span></span>').join(" ") + '</p>';
 }
 
 function coverReview(it, library, mode) {

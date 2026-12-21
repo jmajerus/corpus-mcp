@@ -25,6 +25,8 @@ import { metadataCitekeyPreview } from "./metadata-repair.js";
 import { adminMetrics } from "./admin.js";
 import { adminBook, adminBooks, adminCategories, adminCitekeys, oneOf } from "./adminQueries.js";
 import { markBookEditors } from "./creator-roles.js";
+import { CALIBRE_FILLS, applyEditorFills, enrichmentReport } from "./enrichment.js";
+import { ENRICHMENT_HTML } from "./web/enrichment.js";
 import { type Config, loadConfig } from "./config.js";
 import { JOB_KINDS, type JobCommands, type JobKind, type JobMode, JobRunner, systemCommands } from "./jobs.js";
 import { openDataStore, queryChanges } from "./data.js";
@@ -482,7 +484,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     const pages: Record<string, string> = {
       "/admin/upload": UPLOAD_HTML, "/admin/intake": INTAKE_HTML, "/admin/open-books": OPEN_BOOKS_HTML, "/admin/health": HEALTH_HTML, "/admin/duplicates": DUPLICATES_HTML, "/admin": DASHBOARD_HTML, "/admin/books": BOOKS_HTML, "/admin/categories": CATEGORIES_HTML, "/admin/citekeys": CITEKEYS_HTML,
       "/admin/proposals": PROPOSALS_HTML, "/admin/shelves": SHELVES_HTML, "/admin/jobs": JOBS_HTML, "/admin/changes": CHANGES_HTML,
-      "/admin/zotero": ZOTERO_HTML, "/admin/taxonomy": TAXONOMY_HTML, "/admin/about": ABOUT_HTML,
+      "/admin/zotero": ZOTERO_HTML, "/admin/enrichment": ENRICHMENT_HTML, "/admin/taxonomy": TAXONOMY_HTML, "/admin/about": ABOUT_HTML,
     };
     const bookPath = path.match(/^\/api\/books\/([^/]+)(\/categories|\/citekey|\/editors|\/pages|\/quotes|\/metadata|\/metadata-preview|\/cover)?$/);
     const adjustPath = path.match(/^\/api\/books\/([^/]+)\/quotes\/(\d+)$/);
@@ -592,6 +594,20 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
         limit: p.has("limit") ? Number(p.get("limit")) : undefined,
         offset: p.has("offset") ? Number(p.get("offset")) : undefined,
       }));
+    }
+    else if (req.method === "GET" && path === "/api/enrichment") sendJson(res, 200, enrichmentReport(c, config));
+    else if (req.method === "POST" && path === "/api/enrichment/fill") {
+      // A preview of one kind of fill for the books ticked; its values are worked out again on the server.
+      const by = await writer(); if (by === null) return;
+      const body = (await readJson(req)) as { kind?: unknown; books?: unknown };
+      if (!(CALIBRE_FILLS as readonly unknown[]).includes(body.kind)) throw new ToolError(`Choose one of: ${CALIBRE_FILLS.join(", ")}.`);
+      if (!Array.isArray(body.books) || !body.books.length || body.books.some(b => typeof b !== "string")) throw new ToolError("Tick the books to fill.");
+      sendJson(res, 202, { id: runner.start("fill", "preview", { fill: (body.books as string[]).map(book_id => ({ book_id, fields: [body.kind as string] })) }, by) });
+    }
+    else if (req.method === "POST" && path === "/api/enrichment/editors") {
+      const by = await writer(); if (by === null) return;
+      const body = (await readJson(req)) as { books?: unknown };
+      sendJson(res, 200, applyEditorFills(c, config, body.books as string[], by));
     }
     else if (req.method === "POST" && path === "/api/intake/scan") {
       const by = await writer(); if (by === null) return;
