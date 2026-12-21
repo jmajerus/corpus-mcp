@@ -10,6 +10,7 @@ import { metadataRepairPlan, type MetadataCorrection, type MetadataValues } from
 import { duplicateBatchPlan, duplicateContents, assertDuplicateMovable, moveDuplicateFiling, type DuplicateBatchPlan, type DuplicateGroupSelection } from "./duplicates.js";
 import { markIntakeApplied, scanIntake } from "./intake.js";
 import { setBookEditors } from "./creator-roles.js";
+import { type FillPlan, type FillSelection, fillPlan, runEnrichment } from "./enrichment.js";
 import { attachUploadPayloads, removeAppliedUploads, stagedEditors, uploadBatchPlan, type UploadBatchPlan, type UploadItemPlan, type UploadSelection } from "./upload.js";
 import { assertBookQuotesMovable } from "./quoteMcp.js";
 import { timed } from "./stalls.js";
@@ -23,7 +24,7 @@ import { type BookRow, type Corpus, getBook, ToolError, tagCleanupPlan } from ".
  * host as named commands of the sync key's forced command (deploy/corpus-source.sh), never as a shell.
  */
 
-export type JobKind = "refresh" | "backup" | "tags" | "cleanup" | "convert" | "covers" | "zotero" | "metadata" | "duplicates" | "upload" | "intake" | "health";
+export type JobKind = "refresh" | "backup" | "tags" | "cleanup" | "convert" | "covers" | "zotero" | "metadata" | "duplicates" | "upload" | "intake" | "health" | "enrich" | "fill";
 export type JobMode = "preview" | "apply";
 
 interface JobSpec { title: string; calibre: boolean; previewable: boolean }
@@ -35,6 +36,10 @@ export const JOB_KINDS: Record<JobKind, JobSpec> = {
   health: { title: "Check the Calibre library's files", calibre: false, previewable: false },
   duplicates: { title: "Resolve reviewed duplicate groups", calibre: true, previewable: true },
   metadata: { title: "Correct title, authors, and year in Calibre", calibre: true, previewable: false },
+  // Reads the index and asks the catalogues; writes only findings to data.db (src/enrichment.ts).
+  enrich: { title: "Gather metadata evidence (printed ISBNs, catalogue lookups)", calibre: false, previewable: false },
+  // The preview is worked out here from the findings; only the apply goes to the Calibre-Web host.
+  fill: { title: "Fill empty ISBN, year, authors, and publisher in Calibre", calibre: true, previewable: true },
   refresh: { title: "Refresh now (pull from Calibre-Web, then index)", calibre: false, previewable: false },
   backup: { title: "Back up data.db", calibre: false, previewable: false },
   tags: { title: "Apply approved tags to Calibre", calibre: true, previewable: true },
@@ -85,6 +90,11 @@ export interface JobItem {
   cover_found?: CoverFound;
   cover_set?: { source: string; label: string; backup: string };
   cover_skipped?: string;
+  /** A fill the preview would make: the book's fields now, and the empty ones it sets. */
+  metadata_fill?: { before: FillPlan["books"][number]["before"]; set: FillPlan["books"][number]["set"]; sources: FillPlan["books"][number]["sources"]; editors?: string[] };
+  /** What the apply filled (only the fields it set), or why it left the book alone. */
+  metadata_filled?: { before: Record<string, unknown>; after: Record<string, unknown> };
+  metadata_fill_skipped?: string;
 }
 
 const MAX_LOG = 256 * 1024;
@@ -192,7 +202,7 @@ export class JobRunner {
   }
 
   /** Starts a job and returns its id at once; the job runs in the background. */
-  start(kind: JobKind, mode: JobMode, opts: { previewOf?: number; also?: string[]; books?: string[]; metadata?: MetadataCorrection; duplicates?: DuplicateGroupSelection[]; upload?: UploadSelection[] } = {}, requestedBy?: string): number {
+  start(kind: JobKind, mode: JobMode, opts: { previewOf?: number; also?: string[]; books?: string[]; metadata?: MetadataCorrection; duplicates?: DuplicateGroupSelection[]; upload?: UploadSelection[]; fill?: FillSelection[] } = {}, requestedBy?: string): number {
     if (mode !== "preview" && mode !== "apply") throw new ToolError("Choose preview or apply.");
     const spec = JOB_KINDS[kind];
     if (!spec) throw new ToolError(`Unknown job "${kind}".`);
@@ -242,6 +252,8 @@ export class JobRunner {
       // Only the plan goes to the source; `contents` is for the preview page.
       params = { plan: duplicateBatchPlan(this.c, this.config.shelvesLibrary, opts.duplicates),
         contents: duplicateContents(this.c, this.config.shelvesLibrary, opts.duplicates.map(s => s.keep)) };
+    } else if (kind === "fill" && mode === "preview") {
+      params = { plan: fillPlan(this.c, this.config, opts.fill ?? []) };
     } else if (kind === "upload" && mode === "preview") {
       if (!opts.upload?.length) throw new ToolError("Select at least one staged file to upload.");
       params = { plan: uploadBatchPlan(this.c, this.config, opts.upload) };
@@ -324,6 +336,16 @@ export class JobRunner {
           removeAppliedUploads(this.config, items.flatMap(it => it.upload_applied?.id ? [it.upload_applied.id] : []));
           markIntakeApplied(this.c.data, this.config.shelvesLibrary, items);
         }
+        if (kind === "fill") {
+          // Names the catalogue gives as editors, now among the book's authors in Calibre.
+          const actor = this.c.data.prepare("SELECT requested_by FROM jobs WHERE id = ?").pluck().get(id) as string | null;
+          const planned = new Map((params.plan as FillPlan).books.map(b => [b.uuid, b]));
+          for (const it of items) {
+            const b = it.uuid ? planned.get(it.uuid) : undefined;
+            if (!it.metadata_filled?.after.authors || !b?.editors?.length) continue;
+            setBookEditors(this.c.data, b.uuid, b.editors, b.sources.authors ?? "catalogue", actor);
+          }
+        }
         if (kind === "duplicates") {
           const actor = this.c.data.prepare("SELECT requested_by FROM jobs WHERE id = ?").pluck().get(id) as string | null;
           for (const it of items) {
@@ -378,6 +400,7 @@ export class JobRunner {
         changes.push({ ...base, kind: "format_added", detail: item.upload_applied.formats.map(f => f.toLowerCase()).join(" → ") });
       }
       if (item.metadata) changes.push({ ...base, kind: "metadata_corrected", detail: JSON.stringify(item.metadata) });
+      if (item.metadata_filled) changes.push({ ...base, kind: "metadata_filled", detail: JSON.stringify(item.metadata_filled) });
       if (item.added_format) changes.push({ ...base, kind: "format_added", detail: `${item.source_format} → ${item.added_format}` });
       if (item.cover_set) changes.push({ ...base, kind: "cover_set", detail: `${item.cover_set.source === "otl" ? "Open Textbook Library" : item.cover_set.source}: ${item.cover_set.label}` });
     }
@@ -399,6 +422,7 @@ export class JobRunner {
       if (item.metadata && !item.metadata.partial) {
         for (const field of ["title", "authors", "year"] as const) out.push({ ...base, field, value: item.metadata.after[field] });
       }
+      for (const [field, value] of Object.entries(item.metadata_filled?.after ?? {})) out.push({ ...base, field, value });
       if (Array.isArray(item.tags)) out.push({ ...base, field: "tags", value: [...item.tags].sort((a, b) => a.localeCompare(b)) });
     }
     return out;
@@ -419,6 +443,27 @@ export class JobRunner {
       case "intake":
         await scanIntake(this.c, this.config, log);
         return;
+      case "enrich":
+        await runEnrichment(this.c, this.config, log);
+        return;
+      case "fill": {
+        const fill = params.plan as FillPlan;
+        if (mode === "preview") {
+          for (const b of fill.books) {
+            log(`@@change ${JSON.stringify({ calibre_id: b.calibre_id, uuid: b.uuid, title: b.title,
+              metadata_fill: { before: b.before, set: b.set, sources: b.sources, ...(b.editors ? { editors: b.editors } : {}) } })}\n`);
+          }
+          log(`${fill.books.length} book${fill.books.length === 1 ? "" : "s"} to fill. The apply skips any book whose fields changed in Calibre since this preview.\n`);
+          return;
+        }
+        try { await this.commands.calibre("metadata-fill-apply", JSON.stringify(fill), log); }
+        catch (error) {
+          applied();
+          try { await this.commands.refresh(log); } catch (refreshError) { log(`Refresh also failed: ${String(refreshError)}\n`); }
+          throw error;
+        }
+        break;
+      }
       case "health": {
         // The report is one long JSON line: kept out of the job's log, which gets the summary instead.
         let output = "", pending = "";

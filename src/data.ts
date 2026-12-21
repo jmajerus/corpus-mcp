@@ -6,7 +6,7 @@ import path from "node:path";
  * data.db: primary data that cannot be rebuilt from the books (pinned citekeys now, quotes next).
  * Unlike the index it is never deleted or regenerated, and `corpus-mcp backup` copies it nightly.
  */
-export const DATA_SCHEMA_VERSION = 21;
+export const DATA_SCHEMA_VERSION = 22;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -278,6 +278,19 @@ CREATE TABLE IF NOT EXISTS creator_roles (
   recorded_at TEXT NOT NULL,
   PRIMARY KEY (calibre_uuid, name)
 );
+-- What a metadata collector found about a book (src/collectors.ts, src/enrichment.ts): evidence, not a
+-- decision. version is the collector's, input a fingerprint of what it read; it runs again for the book only
+-- when either changes, or a failed or empty lookup is due again.
+CREATE TABLE IF NOT EXISTS metadata_findings (
+  calibre_uuid TEXT NOT NULL COLLATE NOCASE,
+  collector TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  input TEXT NOT NULL,
+  result TEXT,                       -- JSON, the collector's own shape
+  error TEXT,
+  ran_at TEXT NOT NULL,
+  PRIMARY KEY (calibre_uuid, collector)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS quotes_fts USING fts5(
   text, note, labels, content='quotes', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
 );
@@ -429,7 +442,7 @@ export const CHANGE_KINDS = [
   "tag_proposed", "proposal_approved", "proposal_rejected", "proposal_reopened", "proposal_moved", "filing_moved", "quotes_moved", "citekey_pinned",
   "duplicate_resolution_failed", "duplicate_reviewed", "duplicate_resolved", "metadata_corrected", "categories_edited", "citekey_unpinned",
   "quote_saved", "quote_edited", "quote_deleted", "quote_reanchored", "quote_orphaned",
-  "zotero_linked", "cover_set", "page_labels_pinned", "page_labels_applied", "editors_set",
+  "zotero_linked", "cover_set", "page_labels_pinned", "page_labels_applied", "editors_set", "metadata_filled",
 ] as const;
 export type ChangeKind = (typeof CHANGE_KINDS)[number];
 export type ChangeSource = "admin-job" | "admin" | "cli" | "calibre" | "review" | "agent" | "zotero";

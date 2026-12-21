@@ -1343,19 +1343,23 @@ proposes again.
 
 ### 4. Apply
 
-The metadata job (`tools/calibre-metadata.py`) changes from one book at a time to
-batches. Like the covers and tags jobs, it previews, then applies, and skips any
-book whose before-values changed since the preview. It also writes identifiers and
-publisher, not only title, authors and year. Each value it writes is recorded as
-that field's last synced value (`sync_baselines`). Upload apply passes its ISBN to
-Calibre the same way, so new books stop arriving without one.
+Fills go through the `fill` job, beside the one-book correction (`metadata`, which
+keeps `tools/calibre-metadata.py`). Like the covers job, it previews here from the
+findings, then applies on the Calibre-Web host (`metadata-fill-apply`,
+`tools/calibre-metadata-fill.py`), skipping any book whose ISBN, year, authors or
+publisher changed since the preview, and setting only fields that are empty. Each
+value it writes is recorded as that field's last synced value (`sync_baselines`).
+Upload apply gives a new book the reviewed ISBN when Calibre reads none from the
+file (`uploadIsbn`), so new books stop arriving without one.
 
 ### 5. When it runs
 
-On demand from the admin. It also runs after each refresh for books whose findings
-are stale (a new collector version, new input, or a new book), with network
-collectors throttled and switched off by `CORPUS_ISBN_LOOKUP=off`. The pass only
-writes findings and proposals; applying stays a person's job.
+On demand from the admin (**Gather now** on `/admin/enrichment`, the `enrich` job),
+for books whose findings are stale (a new collector version, new input, a new
+book, or a failed or empty lookup due again). Network collectors are throttled,
+stop after 20 minutes a pass, and are switched off by `CORPUS_ISBN_LOOKUP=off`.
+Still to come: running it after each refresh. The pass only writes findings;
+applying stays a person's job.
 
 ### Relation to other plans
 
@@ -1369,11 +1373,15 @@ writes findings and proposals; applying stays a person's job.
 
 ### Stages
 
-1. `metadata_findings` and the collector registry. The `printed_isbn` and
-   `catalogue` collectors run over the library, with version stamps. Staging calls
-   the registry. Read-only: a findings report on the admin.
-2. Proposals, bulk fill and the batch metadata job for ISBN, year, authors and
-   publisher. Editor roles. Upload apply writes the ISBN.
+1. Built: `metadata_findings` and the collector registry (`src/collectors.ts`).
+   The `printed_isbn` and `catalogue` collectors run over the library, with version
+   stamps (`src/enrichment.ts`). Staging's ISBN lookup calls the same catalogue
+   collector, and its version is part of a staged file's lookup key. The findings
+   report is `/admin/enrichment`.
+2. Built: fills computed from the findings, the bulk `fill` job for ISBN, year,
+   authors and publisher, and editor roles recorded from the same page. Year
+   fills also take the Zotero item's year and the year printed on the copyright
+   page. Upload apply writes the ISBN.
 3. Conflicts reviewed one book at a time, and rejections remembered.
 4. `split_authors`, and catalogue subjects as category suggestions.
 

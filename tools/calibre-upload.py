@@ -211,6 +211,9 @@ def read_plan(stream):
             printed_isbns = item.get('printed_isbns', [])
             if not isinstance(printed_isbns, list) or any(not isinstance(v, str) for v in printed_isbns):
                 raise UploadReviewError('Invalid printed_isbns list.')
+            isbn = item.get('isbn')
+            if isbn is not None and (not isinstance(isbn, str) or len(isbn) != 13 or valid_isbn(isbn) != isbn):
+                raise UploadReviewError('Invalid ISBN.')
             known = item.get('known_matches', [])
             if not isinstance(known, list) or not all(valid_ref(r) for r in known):
                 raise UploadReviewError('Invalid known_matches list.')
@@ -549,6 +552,11 @@ def apply_review(api, library, review, saved, backup):
             cover = ext_mi.cover_data[1]
     except Exception:
         pass
+    # The ISBN the review settled on (the file's own, or the one printed in it that the catalogues knew),
+    # where Calibre read none from the file: without it, a book printed with an ISBN arrives without one.
+    identifiers = dict(getattr(mi, 'identifiers', None) or {})
+    if item.get('isbn') and not identifiers.get('isbn'):
+        mi.set_identifiers({**identifiers, 'isbn': item['isbn']})
     # A cover corpus-mcp found replaces the plain title page Calibre made from the file.
     cover = cover_bytes(item) or cover
 

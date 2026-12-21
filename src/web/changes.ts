@@ -68,6 +68,7 @@ const KINDS = {
   cover_set: ["Cover set", "+", "good"],
   page_labels_pinned: ["Page numbering pinned", "#", ""], page_labels_applied: ["Page numbering applied", "↻", ""],
   editors_set: ["Editors marked", "✎", ""],
+  metadata_corrected: ["Metadata corrected", "✎", ""], metadata_filled: ["Empty fields filled", "+", "good"],
 };
 const SOURCES = { "admin-job": "Admin job", admin: "Admin page", cli: "Command line", calibre: "Seen in Calibre", review: "Review", agent: "Agent" };
 const form = document.getElementById("filters");
@@ -99,6 +100,12 @@ function detail(r) {
   if (!r.detail) return "";
   if (["tag_added", "tag_removed", "tag_proposed", "proposal_approved"].includes(r.kind)) {
     return tagChip(r.detail);
+  }
+  if (r.kind === "metadata_filled") {
+    try {
+      const after = JSON.parse(r.detail).after || {};
+      return esc(Object.entries(after).map(([k, v]) => k + ": " + (Array.isArray(v) ? v.join("; ") : v)).join(" · "));
+    } catch { /* an older or hand-made detail: shown as it is */ }
   }
   return esc(r.detail);
 }

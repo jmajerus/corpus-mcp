@@ -11,7 +11,8 @@ import { type BookContents, type ContentProfile, contentFindings, contentProfile
 import { type DuplicateBook, GREYSCALE_COVER, candidateBooks, coverColour, doiKey, identifierKey, normal, normalAuthorsKey, sizeWarnings, unrelatedBooks } from "./duplicates.js";
 import { editorsAmong } from "./creator-roles.js";
 import { findPrintedIsbns, isbn13, ownPrintedIsbns, validIsbn } from "./isbn.js";
-import { type IsbnRecord, MISS_RETRY_MS, lookUpIsbns } from "./isbn-lookup.js";
+import { type IsbnRecord, MISS_RETRY_MS } from "./isbn-lookup.js";
+import { COLLECTORS, catalogueEvidence } from "./collectors.js";
 import { mangledTitle, personName, scanTitlePage } from "./titlepage.js";
 import { type Corpus, ToolError } from "./tools.js";
 import { findPrintedYears, printedYear } from "./years.js";
@@ -788,7 +789,8 @@ function stagedIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord): S
   if (!config.isbnLookup || rec.problem) return null;
   const isbns = lookupIsbns(rec);
   if (!isbns.length) return null;
-  const key = JSON.stringify(isbns);
+  // The catalogue collector's version is part of the key: a better collector looks every staged file up again.
+  const key = JSON.stringify({ catalogue: COLLECTORS.catalogue, isbns });
   const done = rec.isbn_lookup;
   // An answer stands; a failure is asked again after ten minutes, and an ISBN neither knew after 30 days.
   const age = done ? Date.now() - Date.parse(done.checked_at) : 0;
@@ -841,13 +843,16 @@ export function fillFromLookup(rec: StagedUploadRecord, found: IsbnRecord): stri
 async function runIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord, isbns: string[], key: string): Promise<void> {
   let found: IsbnRecord | null = null, error: string | undefined;
   try {
-    found = await lookUpIsbns(c.data, isbns);
+    // A title a person or the file gave picks among several ISBNs; a title guessed from the file name doesn't.
+    const evidence = await catalogueEvidence(c.data, isbns, { title: titleGuessed(rec) ? null : rec.draft.title, firstFound: true });
+    found = evidence.chosen?.record ?? null;
+    error = evidence.error;
   } catch (e) {
     error = (e as Error).message;
   }
   const dir = uploadDir(config);
   const current = readStagedRecords(dir).find(r => r.id === rec.id);
-  if (!current || current.sha256 !== rec.sha256 || JSON.stringify(lookupIsbns(current)) !== key) return;
+  if (!current || current.sha256 !== rec.sha256 || JSON.stringify({ catalogue: COLLECTORS.catalogue, isbns: lookupIsbns(current) }) !== key) return;
   // A retry after a failure fills only what is still empty, like the first try.
   const filled = found ? fillFromLookup(current, found) : [];
   // A partial answer (one source failed) fills what it can, and is asked again after a while like a failure.
@@ -872,6 +877,19 @@ function isbnLookupView(c: Corpus, config: Config, rec: StagedUploadRecord) {
     status: "found" as const, source: f.source, isbn: f.isbn, filled: lookup.filled, ...(lookup.error ? { error: lookup.error } : {}),
     found: { title: f.title, authors: f.authors, editors: f.editors, year: f.year, publisher: f.publisher },
   };
+}
+
+/**
+ * The ISBN a new book is given in Calibre: the one the catalogues answered for, else the file's own, else
+ * the only one printed in it. Not a guess among several printed ISBNs (print and ebook, or adverts).
+ */
+export function uploadIsbn(rec: StagedUploadRecord): string | null {
+  const own = rec.extracted.identifiers.isbn, printed = rec.extracted.printed_isbns;
+  // Staging takes the first printed ISBN as the identifier when the file has none of its own.
+  const guessed = !!own && printed.length > 1 && own === printed[0];
+  const pick = rec.isbn_lookup?.found?.isbn ?? (guessed ? null : own ?? null);
+  const valid = pick ? validIsbn(pick) : null;
+  return valid ? isbn13(valid) : null;
 }
 
 /** The names a staged file's Calibre record gets as editors: those still among its authors. */
@@ -1455,6 +1473,8 @@ export interface UploadItemPlan {
   tags: string[];
   identifiers?: Record<string, string>;
   printed_isbns?: string[];
+  /** The ISBN Calibre gets when it reads none from the file (uploadIsbn). */
+  isbn?: string;
   known_matches: { id: number; uuid: string }[];
   /** A cover to set instead of the one Calibre makes (StagedCover); its bytes travel as cover_base64. */
   cover?: { sha256: string; ext: "jpg" | "png"; source: "intake" | "otl"; label: string | null };
@@ -1606,6 +1626,7 @@ export function uploadBatchPlan(c: Corpus, config: Config, selections: UploadSel
       tags,
       identifiers: rec.extracted.identifiers,
       printed_isbns: rec.extracted.printed_isbns,
+      ...(uploadIsbn(rec) ? { isbn: uploadIsbn(rec)! } : {}),
       known_matches: [...evaluated.matches.map(m => m.book), ...evaluated.unrelated_matches]
         .filter(b => b.library === config.shelvesLibrary && b.uuid !== null)
         .map(b => ({ id: b.calibre_id, uuid: b.uuid! })),

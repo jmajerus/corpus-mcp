@@ -296,6 +296,43 @@ summary shows when it last synced. **Sync now** runs a sync job.
 
 If Zotero isn't configured, the page explains what to set.
 
+## Metadata (`/admin/enrichment`)
+
+Evidence about each book in the writable library, and the empty fields it can
+fill. Two checks gather the evidence: the ISBNs a book's pages print for itself,
+and what Crossref and Open Library say about the book's ISBN (Calibre's, else a
+printed one). Each finding is stamped with its check's version and what it read,
+so **Gather now** looks only at books whose evidence is missing, out of date, or
+due again (a failed lookup after ten minutes, an unknown ISBN after thirty
+days). Lookups run at about one a second; a pass stops after 20 minutes, and the
+next carries on. `CORPUS_ISBN_LOOKUP=off` leaves only the printed ISBNs.
+
+A catalogue's answer counts for a book only for the ISBN Calibre has, or for a
+printed ISBN whose catalogue title is the book's title. Below the evidence, the
+fills it allows, one kind at a time:
+
+- **ISBN:** a book with none in Calibre: the printed ISBN the catalogue confirmed
+  by title, else the only one printed (unless a catalogue says it is another
+  book's).
+- **Publication year:** a book with none: the Zotero item it is filed as, else
+  the year printed on its copyright page, else the catalogue's. A different year
+  from another source is shown beside it.
+- **Authors:** a book whose author is Unknown: the catalogue's, with its editors
+  recorded as editors.
+- **Publisher:** a book with none.
+- **Editors:** names already among the book's authors that the catalogue lists
+  as its editors. **Record editors** saves them in corpus-mcp at once; Calibre is
+  unchanged.
+
+Every book is ticked; untick any you don't want, then **Preview filling**. The
+preview is a fill job listing each book and its new values; **Apply this preview**
+sends it to the Calibre-Web host (`metadata-fill-apply`, `tools/calibre-metadata-fill.py`),
+which backs up `metadata.db` (and the folders of books whose authors change),
+skips any book whose ISBN, year, authors or publisher changed since the preview,
+and only ever fills an empty field. Each value written is recorded as the field's
+last synced value, and the change log shows it as *Empty fields filled*. A field
+that already has a different value is never changed here.
+
 ## Shelves (`/admin/shelves`)
 
 Calibre-Web's public shelves, with book counts, refreshed with every pull.
@@ -417,7 +454,10 @@ Calibre:
      are moved to Editors. The card says what was filled and from where, so it can
      be checked. Answers are kept in data.db; one source failing is retried after
      ten minutes, and an ISBN neither knows after thirty days. Preview waits for a
-     lookup in progress. Set `CORPUS_ISBN_LOOKUP=off` to turn lookups off.
+     lookup in progress. Set `CORPUS_ISBN_LOOKUP=off` to turn lookups off. The new
+     book gets an ISBN in Calibre when Calibre reads none from the file: the one the
+     catalogues answered for, else the file's own, else the only one printed in it,
+     never a guess among several.
    - **Cover:** a new book whose first page is a plain title page is looked up in the
      Open Textbook Library in the background, the same way as the covers job. An image
      saved next to the file in the intake folder whose name includes the title (such as

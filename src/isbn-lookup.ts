@@ -160,18 +160,3 @@ export async function lookUpIsbn(data: DataStore, raw: string): Promise<IsbnReco
   save.run(isbn, result ? JSON.stringify(result) : null, failed || null, new Date().toISOString());
   return result;
 }
-
-/** The first of these ISBNs a catalogue knows, trying at most three. */
-export async function lookUpIsbns(data: DataStore, isbns: string[]): Promise<IsbnRecord | null> {
-  let failure: Error | null = null;
-  for (const isbn of [...new Set(isbns)].slice(0, 3)) {
-    try {
-      const found = await lookUpIsbn(data, isbn);
-      if (found && (found.authors.length || found.editors.length || found.year || found.title)) return found;
-    } catch (e) {
-      failure = e as Error;
-    }
-  }
-  if (failure) throw failure;
-  return null;
-}

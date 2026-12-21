@@ -107,6 +107,7 @@ async function sourceSetup({ quiet = false } = {}) {
     CORPUS_COVERS_SCRIPT: fs.readFileSync(path.join(root, "tools", "calibre-covers.py")).toString("base64"),
     CORPUS_METADATA_RECOVER_SCRIPT: fs.readFileSync(path.join(root, "tools", "calibre-metadata-recover.py")).toString("base64"),
     CORPUS_METADATA_SCRIPT: fs.readFileSync(path.join(root, "tools", "calibre-metadata.py")).toString("base64"),
+    CORPUS_METADATA_FILL_SCRIPT: fs.readFileSync(path.join(root, "tools", "calibre-metadata-fill.py")).toString("base64"),
     CORPUS_TAGS_SCRIPT: fs.readFileSync(path.join(root, "tools", "calibre-tags.sh")).toString("base64"),
     CORPUS_CONVERT_SCRIPT: fs.readFileSync(path.join(root, "tools", "calibre-convert.sh")).toString("base64"),
     CORPUS_IMPORT_SCRIPT: fs.readFileSync(path.join(root, "tools", "calibre-import.sh")).toString("base64"),
@@ -148,9 +149,10 @@ async function sourceSetupUserKey({ quiet = false } = {}) {
     `printf %s ${shellQuote(encode("tools/calibre-covers.py"))} | base64 -d > ~/.local/bin/calibre-covers.py`,
     `printf %s ${shellQuote(encode("tools/calibre-metadata-recover.py"))} | base64 -d > ~/.local/bin/calibre-metadata-recover.py`,
     `printf %s ${shellQuote(encode("tools/calibre-metadata.py"))} | base64 -d > ~/.local/bin/calibre-metadata.py`,
+    `printf %s ${shellQuote(encode("tools/calibre-metadata-fill.py"))} | base64 -d > ~/.local/bin/calibre-metadata-fill.py`,
     // Not reachable through the forced command: the library owner runs it by hand for bulk imports.
     `printf %s ${shellQuote(encode("tools/calibre-import.sh"))} | base64 -d > ~/.local/bin/calibre-import.sh`,
-    "chmod 0755 ~/.local/bin/calibre-duplicates.py ~/.local/bin/calibre-health.py ~/.local/bin/calibre-upload.py ~/.local/bin/calibre-covers.py ~/.local/bin/calibre-metadata-recover.py ~/.local/bin/calibre-metadata.py ~/.local/bin/corpus-source ~/.local/bin/calibre-tags.sh ~/.local/bin/calibre-convert.sh ~/.local/bin/calibre-import.sh",
+    "chmod 0755 ~/.local/bin/calibre-duplicates.py ~/.local/bin/calibre-health.py ~/.local/bin/calibre-upload.py ~/.local/bin/calibre-covers.py ~/.local/bin/calibre-metadata-recover.py ~/.local/bin/calibre-metadata.py ~/.local/bin/calibre-metadata-fill.py ~/.local/bin/corpus-source ~/.local/bin/calibre-tags.sh ~/.local/bin/calibre-convert.sh ~/.local/bin/calibre-import.sh",
     "install -d -m 0700 ~/.ssh",
     "touch ~/.ssh/authorized_keys && chmod 0600 ~/.ssh/authorized_keys",
     // Replace any earlier line for this key (it was forced to rrsync alone).

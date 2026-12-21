@@ -10,7 +10,8 @@
 #   - "tags-preview" / "tags-apply": calibre-tags.sh with a plan on stdin (/admin's tag jobs)
 #   - "convert-preview" / "convert-apply": calibre-convert.sh (/admin's convert job); the apply
 #     takes the previewed books as JSON on stdin
-# Metadata corrections use metadata-preview / metadata-apply with JSON on stdin.
+# Metadata corrections use metadata-preview / metadata-apply with JSON on stdin; bulk fills of empty
+# fields, metadata-fill-apply (calibre-metadata-fill.py).
 #   - "health": calibre-health.py, a read-only comparison of metadata.db, the folders on disk and
 #     Calibre-Web's links (/admin's Library health page)
 # The write scripts back up metadata.db before every apply, into CORPUS_BACKUP_DIR: a
@@ -204,6 +205,11 @@ EOF
     use_backups
     exec /usr/bin/calibre-debug -e "$TOOLS_DIR/calibre-covers.py" -- "$LIBRARY" --apply
     ;;
+  metadata-fill-apply)
+    require_unsplit
+    use_backups
+    exec /usr/bin/calibre-debug -e "$TOOLS_DIR/calibre-metadata-fill.py" -- "$LIBRARY" --apply
+    ;;
   metadata-preview)
     require_unsplit
     use_backups
@@ -228,7 +234,7 @@ EOF
     exec bash "$TOOLS_DIR/calibre-convert.sh" --apply "$LIBRARY"
     ;;
   *)
-    echo "corpus-source: only 'library', 'calibre-library', 'catalogue', read-only rsync, 'shelves', and the tags-/convert- commands are allowed, plus metadata-preview, metadata-apply, duplicates-preview, duplicates-apply, upload-preview, upload-apply, covers-apply and health" >&2
+    echo "corpus-source: only 'library', 'calibre-library', 'catalogue', read-only rsync, 'shelves', and the tags-/convert- commands are allowed, plus metadata-preview, metadata-apply, metadata-fill-apply, duplicates-preview, duplicates-apply, upload-preview, upload-apply, covers-apply and health" >&2
     exit 1
     ;;
 esac
