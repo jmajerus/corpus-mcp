@@ -7,6 +7,7 @@ import type { Config } from "../src/config.js";
 import { bookEditors } from "../src/creator-roles.js";
 import { openDataStore } from "../src/data.js";
 import { openDatabase } from "../src/db.js";
+import { catalogueEvidence } from "../src/collectors.js";
 import { applyEditorFills, enrichmentReport, fillPlan, libraryFills, runEnrichment } from "../src/enrichment.js";
 import { scanLibraries } from "../src/indexer.js";
 import { HOST_SPACING_MS, isbnNet } from "../src/isbn-lookup.js";
@@ -196,6 +197,31 @@ describe("fills", () => {
     expect(c.data.prepare("SELECT field, value FROM sync_baselines WHERE calibre_uuid = 'uuid-1' ORDER BY field").all())
       .toEqual([{ field: "authors", value: '["Zhiming Zhao","Margareta Hellström"]' }, { field: "year", value: "2020" }]);
     expect(bookEditors(c.data, "uuid-1", ["Zhiming Zhao", "Margareta Hellström"])).toEqual(["Zhiming Zhao", "Margareta Hellström"]);
+  });
+});
+
+describe("evidence with a failure beside it", () => {
+  it("keeps a failed lookup's error when a later ISBN is chosen, so the book is looked at again", async () => {
+    const fetchBefore = isbnNet.fetch;
+    isbnNet.fetch = (async (input: string | URL, init?: RequestInit) =>
+      String(input).includes(UNKNOWN) ? new Response("down", { status: 503 }) : fetchBefore(input, init)) as typeof fetch;
+    const evidence = await catalogueEvidence(c.data, [UNKNOWN, EDITED], { title: "Towards Interoperable Research Infrastructures" });
+    expect(evidence.chosen).toMatchObject({ isbn: EDITED, basis: "title" });
+    expect(evidence.error).toMatch(/503/);
+  });
+
+  it("uses a title-matched printed ISBN's record when Calibre has another ISBN the catalogues don't know", async () => {
+    c.db.close();
+    const meta = new Database(path.join(root, "main", "metadata.db"));
+    meta.prepare("INSERT INTO identifiers (book, type, val) VALUES (1, 'isbn', ?)").run(UNKNOWN);
+    meta.close();
+    const db = openDatabase(config.dbPath);
+    scanLibraries(config, db);
+    db.close();
+    c.db = openDatabase(config.dbPath, { readonly: true });
+    await runEnrichment(c, config, quiet);
+    // The same work in another format: its year, authors and publisher hold; Calibre's ISBN stays.
+    expect(Object.keys(fillsOf("main:1")).sort()).toEqual(["authors", "publisher", "year"]);
   });
 });
 

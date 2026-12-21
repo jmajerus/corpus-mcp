@@ -169,6 +169,22 @@ describe("staging a file with an ISBN", () => {
     expect(second.isbn_lookup.filled).toEqual(["authors", "year", "title"]);
   });
 
+  it("looks a file up again when a person changes the title that picks among its ISBNs, keeping what was filled", async () => {
+    const requests = fakeCatalogues();
+    const staged = stageUpload(c, config, "B0CCRSD833_EBOK_nodrm.epub", epub(`<dc:identifier id="id">urn:isbn:${MONOGRAPH}</dc:identifier>`));
+    await stagedLookupsSettled();
+    // The title the lookup filled doesn't send it looking again.
+    expect(listStagedUploads(c, config).items[0].isbn_lookup.status).toBe("found");
+    const asked = requests.length;
+    updateStagedUpload(c, config, staged.id, { title: "Legal Linguistics, Second Thoughts" });
+    expect(listStagedUploads(c, config).items[0].isbn_lookup.status).toBe("pending");
+    await stagedLookupsSettled();
+    const item = listStagedUploads(c, config).items[0];
+    expect(item.isbn_lookup).toMatchObject({ status: "found", filled: ["authors", "year", "title"] });
+    expect(item.draft.title).toBe("Legal Linguistics, Second Thoughts");
+    expect(requests.length).toBe(asked); // answered from the lookup cache
+  });
+
   it("marks the file's own creators as editors when the catalogue says they edited it", async () => {
     fakeCatalogues();
     const file = epub(`<dc:identifier id="id">urn:isbn:${EDITED}</dc:identifier><dc:title>Towards</dc:title><dc:creator>Zhiming Zhao</dc:creator><dc:creator>Margareta Hellstrom</dc:creator><dc:creator>Keith Jeffery</dc:creator><dc:date>2020</dc:date>`);

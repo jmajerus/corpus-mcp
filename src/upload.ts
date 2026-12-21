@@ -776,6 +776,18 @@ function lookupIsbns(rec: StagedUploadRecord): string[] {
   return [...new Set([rec.extracted.identifiers.isbn, ...rec.extracted.printed_isbns].filter((i): i is string => !!i))];
 }
 
+/**
+ * What a staged file's lookup depends on: the catalogue collector's version (a better collector looks every
+ * staged file up again), its ISBNs, and the title that picks among them, which is none while it is a guess.
+ */
+function lookupKey(rec: StagedUploadRecord): string {
+  return JSON.stringify({ catalogue: COLLECTORS.catalogue, isbns: lookupIsbns(rec), title: lookupTitle(rec) });
+}
+const sameIsbns = (a: string | undefined, b: string) => {
+  try { return !!a && JSON.stringify(JSON.parse(a).isbns) === JSON.stringify(JSON.parse(b).isbns); } catch { return false; }
+};
+const lookupTitle = (rec: StagedUploadRecord) => titleGuessed(rec) ? null : rec.draft.title;
+
 /** Whether the draft's title is still the guess made from the file name. */
 function titleGuessed(rec: StagedUploadRecord): boolean {
   return rec.extracted.metadata_source === "filename" && rec.draft.title === rec.extracted.title;
@@ -789,8 +801,7 @@ function stagedIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord): S
   if (!config.isbnLookup || rec.problem) return null;
   const isbns = lookupIsbns(rec);
   if (!isbns.length) return null;
-  // The catalogue collector's version is part of the key: a better collector looks every staged file up again.
-  const key = JSON.stringify({ catalogue: COLLECTORS.catalogue, isbns });
+  const key = lookupKey(rec);
   const done = rec.isbn_lookup;
   // An answer stands; a failure is asked again after ten minutes, and an ISBN neither knew after 30 days.
   const age = done ? Date.now() - Date.parse(done.checked_at) : 0;
@@ -844,7 +855,7 @@ async function runIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord,
   let found: IsbnRecord | null = null, error: string | undefined;
   try {
     // A title a person or the file gave picks among several ISBNs; a title guessed from the file name doesn't.
-    const evidence = await catalogueEvidence(c.data, isbns, { title: titleGuessed(rec) ? null : rec.draft.title, firstFound: true });
+    const evidence = await catalogueEvidence(c.data, isbns, { title: lookupTitle(rec), firstFound: true });
     found = evidence.chosen?.record ?? null;
     error = evidence.error;
   } catch (e) {
@@ -852,14 +863,16 @@ async function runIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord,
   }
   const dir = uploadDir(config);
   const current = readStagedRecords(dir).find(r => r.id === rec.id);
-  if (!current || current.sha256 !== rec.sha256 || JSON.stringify({ catalogue: COLLECTORS.catalogue, isbns: lookupIsbns(current) }) !== key) return;
+  if (!current || current.sha256 !== rec.sha256 || lookupKey(current) !== key) return;
   // A retry after a failure fills only what is still empty, like the first try.
   const filled = found ? fillFromLookup(current, found) : [];
   // A partial answer (one source failed) fills what it can, and is asked again after a while like a failure.
   error ??= found?.incomplete;
   current.isbn_lookup = {
-    key, checked_at: new Date().toISOString(), found,
-    filled: [...new Set([...(current.isbn_lookup?.key === key ? current.isbn_lookup.filled : []), ...filled])],
+    // A title this lookup filled would pick the same record again, so the key is taken after the fill.
+    key: lookupKey(current), checked_at: new Date().toISOString(), found,
+    // What an earlier lookup of the same ISBNs filled (before a title it filled, or a person typed, changed the key).
+    filled: [...new Set([...(sameIsbns(current.isbn_lookup?.key, key) ? current.isbn_lookup!.filled : []), ...filled])],
     ...(error ? { error } : {}),
   };
   saveStagedRecord(dir, current);

@@ -51,7 +51,7 @@ export interface CatalogueEvidence {
   chosen: { isbn: string; basis: CatalogueBasis; record: IsbnRecord } | null;
   /** Every ISBN asked about, and the title the catalogues gave it. */
   tried: { isbn: string; found: boolean; title: string | null; error?: string }[];
-  /** Set when a lookup failed and nothing was chosen: asked again after a while. */
+  /** Set when a lookup failed (or a source answered only in part): asked again after a while. */
   error?: string;
 }
 
@@ -80,10 +80,12 @@ export async function catalogueEvidence(data: DataStore, isbns: string[], opts: 
     if (!useful(record)) continue;
     // A partial answer (one source failed) is still an answer; the lookup cache asks again later.
     if (record.incomplete) failure ??= record.incomplete;
-    if (opts.calibreIsbn && isbn === opts.calibreIsbn) return { chosen: { isbn, basis: "calibre", record }, tried };
-    if (opts.title && titlesMatch(record.title, opts.title)) return { chosen: { isbn, basis: "title", record }, tried };
+    // A failure is kept with a choice too, so the finding is gathered again once the failure is due.
+    const failed = failure ? { error: failure } : {};
+    if (opts.calibreIsbn && isbn === opts.calibreIsbn) return { chosen: { isbn, basis: "calibre", record }, tried, ...failed };
+    if (opts.title && titlesMatch(record.title, opts.title)) return { chosen: { isbn, basis: "title", record }, tried, ...failed };
     first ??= { isbn, record };
   }
-  if (opts.firstFound && first) return { chosen: { ...first, basis: "first" }, tried };
+  if (opts.firstFound && first) return { chosen: { ...first, basis: "first" }, tried, ...(failure ? { error: failure } : {}) };
   return { chosen: null, tried, ...(failure ? { error: failure } : {}) };
 }

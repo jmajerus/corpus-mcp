@@ -108,10 +108,10 @@ export async function runEnrichment(c: Corpus, config: Config, log: (text: strin
       break;
     }
     const evidence = await catalogueEvidence(c.data, catalogueIsbns(b), { calibreIsbn: calibreIsbn(b), title: b.title });
-    saveFinding(c, b.uuid!, "catalogue", input, evidence, evidence.chosen ? undefined : evidence.error);
+    saveFinding(c, b.uuid!, "catalogue", input, evidence, evidence.error);
     done.catalogue++;
     if (evidence.chosen) done.chosen++;
-    else if (evidence.error) done.failed++;
+    if (evidence.error) done.failed++;
     if (done.catalogue % 50 === 0) log(`… ${done.catalogue} of ${due.length} looked up, ${done.chosen} found.\n`);
   }
   log(`Catalogue: looked up ${done.catalogue}, found ${done.chosen}` + (done.failed ? `, ${done.failed} failed (asked again in ten minutes)` : "") + ".\n");
@@ -161,8 +161,9 @@ function bookFills(c: Corpus, b: BookRow, found: Partial<Record<CollectorName, F
   const cat = JSON.parse(found?.catalogue?.result ?? "null") as CatalogueEvidence | null;
   const own = calibreIsbn(b), chosen = cat?.chosen;
   // The catalogue's record counts only while it is still this book's: for Calibre's ISBN as it is now, or for
-  // a printed ISBN whose catalogue title is the book's title as it is now.
-  const record = chosen && ((chosen.basis === "calibre" && chosen.isbn === own) || (chosen.basis === "title" && !own && titlesMatch(chosen.record.title, b.title)))
+  // a printed ISBN whose catalogue title is the book's title as it is now (perhaps another format's ISBN when
+  // Calibre has one the catalogues don't know: the same work, so its year, authors and publisher still hold).
+  const record = chosen && ((chosen.basis === "calibre" && chosen.isbn === own) || (chosen.basis === "title" && titlesMatch(chosen.record.title, b.title)))
     ? chosen.record : null;
   const from = record ? { source: record.source, isbn: chosen!.isbn } : null;
 
