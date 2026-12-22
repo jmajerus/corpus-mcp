@@ -22,8 +22,9 @@ import { listProposals, normalizeProposalTags, proposeTags, reviewProposal, setB
 import { type ZoteroConfig, ZoteroSync, commitPin, filedZotero, linkZotero, syncZotero, zoteroCiteInfo, zoteroMatch, zoteroReport } from "../src/zotero.js";
 import { Vocabulary, type VocabularyFile, VocabularySource, vocabularyProblems } from "../src/vocabulary.js";
 import { scanLibraries } from "../src/indexer.js";
+import { setPerBook } from "../src/search-settings.js";
 import {
-  type Corpus, ToolError, authorState, citePassage, corpusStatus, getBook, getBookOutline, titlePageScan, listBooks, listShelves, listTags, pinCitekey, readBook, renderPage, searchCorpus, searchLogLine, searchQuery, unpinCitekey,
+  type Corpus, ToolError, authorState, citePassage, corpusStatus, getBook, getBookOutline, titlePageScan, listBooks, listShelves, listTags, pinCitekey, readBook, renderPage, searchCorpus, searchLogLine, searchQuery, searchWithShares, unpinCitekey,
   tagCleanupPlan, toFtsQuery, validIsbn,
 } from "../src/tools.js";
 import { makeEpub, makeLibrary, makePdf, tempDir } from "./fixtures.js";
@@ -240,8 +241,10 @@ describe("tools", () => {
     const line = searchLogLine(args, searchCorpus(c, args), 12.4);
     expect(line.startsWith("search {")).toBe(true);
     expect(JSON.parse(line.slice("search ".length))).toEqual({
-      query: "the weak ties", match: '"weak" "ties"', dropped: ["the"], library: "main", limit: 5, count: 1, has_more: false, ms: 12,
+      query: "the weak ties", match: '"weak" "ties"', dropped: ["the"], library: "main", limit: 5, count: 1, has_more: false, per_book: 3, ms: 12,
     });
+    const { result, books } = searchWithShares(c, args);
+    expect(JSON.parse(searchLogLine(args, result, 1, books).slice("search ".length)).books).toEqual({ "main:1": [1, 1, 1] });
     const bad = { query: "NEAR(", advanced: true };
     let error: unknown;
     try { searchCorpus(c, bad); } catch (e) { error = e; }
@@ -284,6 +287,34 @@ describe("tools", () => {
     const exact = searchCorpus(c, { ...q, limit: all.count });
     expect(exact).toMatchObject({ has_more: false, next_offset: null });
     expect(searchCorpus(c, { ...q, limit: all.count - 1 })).toMatchObject({ has_more: true, next_offset: all.count - 1 });
+  });
+
+  it("ranks a book's matches past the cap after other books', losing none", () => {
+    // One book with six short, strong matches, and one with a single weak match.
+    const passage = db.prepare("INSERT INTO passages (book_id, page_index, ord, text) VALUES (?, 0, ?, ?)");
+    const fts = db.prepare("INSERT INTO passages_fts (rowid, text) VALUES (?, ?)");
+    const add = (book: string, ord: number, text: string) => fts.run(passage.run(book, ord, text).lastInsertRowid, text);
+    for (let i = 0; i < 6; i++) add("main:1", 100 + i, "zyzzyva zyzzyva");
+    add("main:2", 100, "zyzzyva " + "filler ".repeat(200));
+    const ids = (args: object) => searchCorpus(c, { query: "zyzzyva", ...args }).results.map((r) => r.book_id);
+
+    expect(ids({ limit: 4, per_book: 0 })).toEqual(Array(4).fill("main:1"));
+    expect(ids({ limit: 4 })).toEqual(["main:1", "main:1", "main:1", "main:2"]);
+    // With too few books to fill the page, the held-back matches fill it.
+    expect(ids({ limit: 5, per_book: 1 })).toEqual(["main:1", "main:2", "main:1", "main:1", "main:1"]);
+    expect(searchCorpus(c, { query: "zyzzyva", limit: 5, per_book: 1 })).toMatchObject({ has_more: true, next_offset: 5, per_book: 1 });
+    expect(ids({ limit: 5, per_book: 1, offset: 5 })).toEqual(["main:1", "main:1"]);
+    expect(searchCorpus(c, { query: "zyzzyva", book_id: "main:1", per_book: 1 })).toMatchObject({ count: 6, per_book: 0 });
+    expect(searchWithShares(c, { query: "zyzzyva", limit: 4 }).books).toEqual([
+      { book_id: "main:1", title: "Networks", shown: 3, uncapped: 4, matches: 6 },
+      { book_id: "main:2", title: "Echoes", shown: 1, uncapped: 0, matches: 1 },
+    ]);
+    expect(() => searchCorpus(c, { query: "zyzzyva", per_book: -1 })).toThrow(ToolError);
+
+    // A saved default applies to the next search; a query's own cap wins.
+    setPerBook(c.data, 1, "me");
+    expect(ids({ limit: 2 })).toEqual(["main:1", "main:2"]);
+    expect(ids({ limit: 2, per_book: 2 })).toEqual(["main:1", "main:1"]);
   });
 
   it("lists books with their duplicate copies", () => {

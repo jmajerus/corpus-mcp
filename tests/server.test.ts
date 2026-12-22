@@ -598,3 +598,17 @@ it("previews edited citekeys without saving, accepting unchanged drafts and mark
  expect((await(await fetch(`${base}/api/books/main%3A1`)).json()).title).toBe(book.title);
  expect(await(await fetch(`${base}/api/citekeys`)).json()).toEqual({pinned:[]});
 });
+
+it("sets the per-book search cap from the admin page, for signed-in writers, and tries a query", async () => {
+  expect((await fetch(`${base}/admin/search`)).status).toBeLessThan(500);
+  const headers = { "content-type": "application/json", "cf-access-jwt-assertion": token };
+  const save = (per_book: unknown, h: Record<string, string> = headers) => fetch(`${base}/api/search/settings`, { method: "POST", headers: h, body: JSON.stringify({ per_book }) });
+  expect((await save(2, { ...headers, "cf-access-jwt-assertion": otherToken })).ok).toBe(false);
+  for (const bad of [-1, 51, 1.5, "2", null]) expect((await save(bad)).status).toBe(400);
+  expect(await (await save(2)).json()).toMatchObject({ per_book: 2, changed_by: "me@example.com" });
+  expect(await (await fetch(`${base}/api/search/settings`, { headers })).json()).toMatchObject({ per_book: 2 });
+  const trial = await (await fetch(`${base}/api/search?q=information&per_book=1`, { headers })).json();
+  expect(trial).toMatchObject({ per_book: 1 });
+  expect(trial.books.length).toBeGreaterThan(0);
+  expect((await fetch(`${base}/api/search?q=information&per_book=99`, { headers })).status).toBe(400);
+});

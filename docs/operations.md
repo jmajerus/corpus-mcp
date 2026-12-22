@@ -299,12 +299,24 @@ can include requests awaiting a network reply.
 
 Every `search_corpus` call writes one `search {…}` line to the same journal: the
 query as given and as searched (`match`), any stop words dropped, the filters,
-`count`, `has_more`, and the time taken in `ms`; a search that fails has its `error` instead of the results. It's the evidence for tuning
+`count`, `has_more`, the cap used (`per_book`), the books on the page (`books`), and the time taken in `ms`; a search that fails has its `error` instead of the results. It's the evidence for tuning
 search (see "Stemming errors" in PLAN.md). To list searches that found nothing:
 
 ```sh
 sudo journalctl -u corpus-mcp --since -30d -o cat | grep '^search ' | grep '"count":0'
 ```
+
+`books` maps each book id to `[shown, uncapped, matches]`: its passages on the
+page, those it would have had with no per-book cap, and all its matches. A book
+whose `uncapped` is often high is one that crowds results. To total them:
+
+```sh
+sudo journalctl -u corpus-mcp --since -30d -o cat | sed -n 's/^search //p' \
+  | jq -r '.books // {} | to_entries[] | "\(.key) \(.value[1])"' \
+  | awk '{n[$1]+=$2; s[$1]++} END {for (b in n) print n[b], s[b], b}' | sort -rn | head -20
+```
+
+The columns are uncapped passages, searches, and book id.
 
 ## Deployment
 

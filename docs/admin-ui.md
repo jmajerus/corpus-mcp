@@ -333,6 +333,18 @@ and only ever fills an empty field. Each value written is recorded as the field'
 last synced value, and the change log shows it as *Empty fields filled*. A field
 that already has a different value is never changed here.
 
+## Search (`/admin/search`)
+
+How many passages of one book `search_corpus` ranks at full strength before the
+book's further matches go after every other book's. Nothing is dropped: those
+matches are on later pages, or on the first when few books match. The default
+starts at 3; 0 means no cap. A saved change applies to the next search, with no
+restart, and an agent can still choose its own `per_book` for a query.
+
+**Try a query** runs one with any cap and shows, for each book on the first page,
+its passages with that cap, without a cap, and all its matches. **Save as
+default** keeps the cap tried. Trial searches aren't written to the search log.
+
 ## Shelves (`/admin/shelves`)
 
 Calibre-Web's public shelves, with book counts, refreshed with every pull.
