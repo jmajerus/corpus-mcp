@@ -642,7 +642,9 @@ or you tick **These records are the keeper's edition** on the card. A Zotero ite
 with the trashed record's UUID becomes the keeper's confirmed link; rejected Zotero
 candidates carry over. A record still blocks when it and the keeper are cited by
 different citekeys or match different Zotero items, since they may be different
-editions. The Changes page logs each move as "Citekey or Zotero link moved from a
+editions. So do two records marked Trash that are filed differently from each other,
+even when the keeper has no citekey or Zotero item: the card leaves the second one
+unticked and says why. Trash one of them at a time, or make one the keeper. The Changes page logs each move as "Citekey or Zotero link moved from a
 duplicate".
 
 A tag proposal does not hold a record: it is about the work, not one copy's file. When

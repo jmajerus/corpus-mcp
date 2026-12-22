@@ -33,6 +33,22 @@ function filingBlock(g,keep,b){
  if(!(p&&p.same_edition)&&!state[g.key]?.edition)return {kind:'edition',text:'Has a citekey or Zotero link, and no shared file or identifier shows it is the keeper’s edition. Confirm the same edition below to move it.'};
  return null;
 }
+/** As assertDuplicateMovable in duplicates.ts: why b's citekey or Zotero link can't move to the keeper beside those of
+ * another record marked Trash, filed differently (only one would survive the move), or null. */
+function filingClash(g,b,trash){
+ if(!filed(b))return null;
+ const a=b.filing||{};
+ for(const id of trash){
+  const o=id!==b.id&&g.books.find(x=>x.id===id);
+  if(!o||!filed(o))continue;
+  const f=o.filing||{};
+  if(a.citekey&&f.citekey&&a.citekey.toLowerCase()!==f.citekey.toLowerCase())return 'Cited as '+a.citekey+', and '+id+', marked Trash, as '+f.citekey+'; both can’t move to the keeper. Trash one of them at a time, or make one the keeper.';
+  if(a.zotero&&f.zotero&&a.zotero!==f.zotero)return 'Matches a different Zotero item from '+id+', marked Trash; both can’t move to the keeper. Trash one of them at a time, or make one the keeper.';
+ }
+ return null;
+}
+/** The records of ids that may be trashed into keeper together: each one trashable, and none clashing with one before it. */
+function pickTrash(g,keep,ids){const out=[];for(const id of ids){const b=g.books.find(x=>x.id===id);if(b&&trashable(g,keep,b)&&!filingClash(g,b,out))out.push(id);}return out;}
 /** The records that may be trashed into keeper: paired with it directly, no old quotes, quotes and filing that can move, and that pair writable. */
 function trashable(g,keep,b){const p=direct(g).get(pairKey(keep,b.id));return b.id!==keep&&!!p&&p.writable&&!referenced(b)&&!anchorBlock(keep,b)&&!filingBlock(g,keep,b);}
 /** Whether the group needs the same-edition confirmation for some record to move its filing. */
@@ -40,7 +56,7 @@ function needsEdition(g,keep){return g.books.some(b=>{if(b.id===keep||referenced
 function init(g){
  const old=state[g.key];if(old===undefined)state[g.key]={edition:false};
  const keep=old&&g.books.some(b=>b.id===old.keep)?old.keep:g.suggested_keep;
- const trash=old?old.trash.filter(id=>trashable(g,keep,g.books.find(b=>b.id===id))):g.books.filter(b=>trashable(g,keep,b)).map(b=>b.id);
+ const trash=pickTrash(g,keep,old?old.trash:g.books.map(b=>b.id));
  state[g.key]={keep,trash,picked:old?.picked??false,conflicts:old?.conflicts??false,edition:old?.edition??false};
 }
 function selection(g){const s=state[g.key];const ids=[s.keep,...s.trash];return {keep:s.keep,remove:s.trash,discard_conflicts:s.conflicts,...(s.edition?{same_edition:true}:{}),fingerprints:Object.fromEntries(g.books.filter(b=>ids.includes(b.id)).map(b=>[b.id,b.fingerprint]))};}
@@ -71,13 +87,13 @@ function render() {
   const evidence=[...new Set(g.pairs.flatMap(p=>p.evidence))];
   const warnings=[...new Set(g.pairs.map(p=>p.edition_warning).filter(Boolean))].concat((g.content_warnings||[]).map(w=>w.message),g.size_warnings||[]);
   return '<section class="card pair"><h2><label><input type="checkbox" data-pick="'+n+'" '+(s.picked?'checked ':'')+(ready(g)?'':'disabled')+'> '+g.books.length+' records</label> · '+evidence.map(esc).join(' · ')+'</h2>'+(pending(g)?'<p class="note">Checking the '+esc(g.contents_pending.join(' and '))+' contents of these copies; this page updates when it is done. Choose a keeper after that.</p>':'')+warnings.map(w=>'<p class="warning">'+esc(w)+'</p>').join('')+(g.content_notes||[]).map(w=>'<p class="note">'+esc(w)+'</p>').join('')+'<div class="compare">'+g.books.map(b=>{
-   const keep=b.id===s.keep,trash=s.trash.includes(b.id),canTrash=trashable(g,s.keep,b);
+   const keep=b.id===s.keep,trash=s.trash.includes(b.id),clash=keep||trash?null:filingClash(g,b,s.trash),canTrash=trashable(g,s.keep,b)&&!clash;
    const looks=[b.shelves.length?'Shelves: '+b.shelves.join(', '):'On no public shelf',b.cover_colour===null?'no cover':b.cover_colour<5?'black-and-white cover':'colour cover'];
    const calibreLink=calibreWebUrl && b.library===writableLibrary ? '<p><a href="'+esc((calibreWebUrl.endsWith('/') ? calibreWebUrl.slice(0,-1) : calibreWebUrl)+'/book/'+b.calibre_id)+'" target="_blank" rel="noopener">Open this record in Calibre-Web</a></p>' : '';
    const refs=Object.entries(b.references).filter(([k,v])=>v).map(([k,v])=>k+': '+v).join(', ');
    const p=direct(g).get(pairKey(s.keep,b.id));
    const block=keep?null:filingBlock(g,s.keep,b);
-   const why=keep?'':!canTrash?(referenced(b)?'Has quotes in corpus-mcp’s old quote store; it can only be the keeper.':!p?'Does not match the keeper directly; choose another keeper or resolve it separately.':!p.writable?'Not in the writable library with the keeper.':anchorBlock(s.keep,b)||(block?block.text:'')):'';
+   const why=keep?'':!canTrash?(referenced(b)?'Has quotes in corpus-mcp’s old quote store; it can only be the keeper.':!p?'Does not match the keeper directly; choose another keeper or resolve it separately.':!p.writable?'Not in the writable library with the keeper.':anchorBlock(s.keep,b)||(block?block.text:'')||clash):'';
    const am=trash&&b.anchor_moves?b.anchor_moves[s.keep]:null;
    const moves=trash?[b.references.tag_proposals?'tag proposal'+(g.books.find(k=>k.id===s.keep)?.references.tag_proposals?' (combined with the keeper’s)':''):null,filed(b)?'citekey and Zotero link':null,am&&(am.moves||am.orphaned)?(am.moves+am.orphaned)+' quote'+(am.moves+am.orphaned===1?'':'s')+(am.orphaned?' ('+am.orphaned+' already lost, to find again)':''):null].filter(Boolean):[];
    return '<div class="member'+(keep?' keep':trash?' trash':'')+'"><img class="cover" src="/api/books/'+encodeURIComponent(b.id)+'/cover" alt="" loading="lazy" onerror="this.remove()"><h3>'+bookLink(b.id,b.title)+'</h3><p>'+esc(b.id)+' · '+esc(b.authors.join('; '))+' · '+esc(b.year??'Year unknown')+'</p><p>Formats: '+esc(b.formats.join(', ')||'none')+' · '+esc(b.status)+(b.file_size?' · '+esc((b.file_size/1048576).toFixed(1))+' MiB':'')+'</p>'+(b.error?'<p class="warning">'+esc(b.error)+'</p>':'')+'<p>'+Object.entries(b.identifiers).map(([k,v])=>esc(k+': '+v)).join(' · ')+'</p><p>Saved references: '+esc(refs||'none')+'</p><p'+(b.cover_colour!==null&&b.cover_colour<5?' class="warning"':'')+'>'+esc(looks.join(' · '))+'</p>'+(b.id===g.suggested_keep?'<p class="note">Suggested keeper: it '+esc(g.suggested_because)+'.</p>':'')+calibreLink
@@ -123,11 +139,11 @@ document.getElementById('preview-batch').addEventListener('click',async e=>{
 });
 document.getElementById('groups').addEventListener('change',e=>{
  const t=e.target,d=t.dataset;
- if(d.keep!==undefined){const g=groups[Number(d.keep)];state[g.key].keep=t.value;state[g.key].trash=g.books.filter(b=>trashable(g,t.value,b)).map(b=>b.id);}
+ if(d.keep!==undefined){const g=groups[Number(d.keep)];state[g.key].keep=t.value;state[g.key].trash=pickTrash(g,t.value,g.books.map(b=>b.id));}
  else if(d.trash!==undefined){const s=state[groups[Number(d.trash)].key];s.trash=t.checked?[...s.trash,t.value]:s.trash.filter(id=>id!==t.value);}
  else if(d.pick!==undefined)state[groups[Number(d.pick)].key].picked=t.checked;
  else if(d.conflicts!==undefined)state[groups[Number(d.conflicts)].key].conflicts=t.checked;
- else if(d.edition!==undefined){const g=groups[Number(d.edition)],st=state[g.key];st.edition=t.checked;st.trash=t.checked?[...new Set([...st.trash,...g.books.filter(b=>trashable(g,st.keep,b)).map(b=>b.id)])]:st.trash.filter(id=>trashable(g,st.keep,g.books.find(b=>b.id===id)));}
+ else if(d.edition!==undefined){const g=groups[Number(d.edition)],st=state[g.key];st.edition=t.checked;st.trash=pickTrash(g,st.keep,t.checked?[...new Set([...st.trash,...g.books.map(b=>b.id)])]:st.trash);}
  else return;
  render();
 });
