@@ -458,6 +458,19 @@ it("blocks moving filing onto a keeper cited differently",()=>{
  expect(()=>plan()).toThrow(/cited as first2020book and main:1 as second2021book/);
  expect(()=>plan({...select(),same_edition:true})).toThrow(/different editions/);
 });
+it("blocks trashing two records cited differently into one keeper that has no citekey",()=>{
+ const db=new Database(path.join(root,"main/metadata.db"));
+ db.prepare("INSERT INTO identifiers(book,type,val) VALUES(?,?,?)").run(2,"mobi-asin","B000XYZ");
+ db.prepare("INSERT INTO identifiers(book,type,val) VALUES(?,?,?)").run(3,"bookid","urn:asin:B000XYZ");db.close();
+ const pin=c.data.prepare("INSERT INTO citekeys(calibre_uuid,citekey,book_id,title,pinned_at) VALUES(?,?,?,'B','now')");
+ pin.run("uuid-1","first2020book","main:1");
+ // One filed, one not: the filing moves to the keeper.
+ expect(plan(select("main:2",["main:1","main:3"])).groups[0].remove).toHaveLength(2);
+ pin.run("uuid-3","second2021book","main:3");
+ expect(()=>plan(select("main:2",["main:1","main:3"]))).toThrow(/main:1 is cited as first2020book and main:3 as second2021book, and both would move to main:2/);
+ // Each on its own still can.
+ expect(plan(select("main:2",["main:3"])).groups[0].remove).toEqual([{id:3,uuid:"uuid-3"}]);
+});
 it("blocks a Zotero filing whose item is in Zotero's trash with no survivor",()=>{
  c.data.prepare("INSERT INTO zotero_items(key,version,item_type,title,calibre_uuid,trashed,replaces,synced_at) VALUES('GONE',1,'book','Gone','uuid-2',1,'[]','now')").run();
  expect(()=>plan()).toThrow(/GONE, which is in Zotero's trash/);

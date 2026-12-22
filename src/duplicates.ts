@@ -444,6 +444,9 @@ export function duplicateBatchPlan(c: Corpus, library: string, selections: Dupli
 export function assertDuplicateMovable(c: Corpus, library: string, group: DuplicatePlanGroup, pairs = duplicatePairs(c, library).pairs) {
   const byUuid = c.db.prepare<[string], BookRow>("SELECT * FROM books WHERE uuid = ?");
   const keepRow = byUuid.get(group.keep.uuid);
+  // Each trashed record's filing as checked against the keeper's, to check them against each other too: two filed
+  // differently would both pass when the keeper has neither, and only the first one's filing would survive the move.
+  const filed: { id: string; filing: Filing }[] = [];
   for (const r of group.remove) {
     const id = `${library}:${r.id}`, refs = duplicateReferences(c, r.uuid);
     if (pinnedReferences(refs)) throw new ToolError(`${id} has quotes in corpus-mcp's old quote store, so it can only be the keeper. Resolve those before trashing it.`);
@@ -459,6 +462,17 @@ export function assertDuplicateMovable(c: Corpus, library: string, group: Duplic
     const blocker = filingBlocker({ id, references: refs, filing: bookFiling(c, dropRow) }, { id: keepRow.id, filing: bookFiling(c, keepRow) },
       group.same_edition === true || (pair ? pair.same_edition : false));
     if (blocker) throw new ToolError(blocker);
+    const filing = bookFiling(c, dropRow);
+    for (const other of filed) {
+      const a = other.filing, b = filing;
+      if (a.citekey && b.citekey && a.citekey.toLowerCase() !== b.citekey.toLowerCase()) {
+        throw new ToolError(`${other.id} is cited as ${a.citekey} and ${id} as ${b.citekey}, and both would move to ${keepRow.id}; they may be different editions. Trash one of them at a time, or make one the keeper.`);
+      }
+      if (a.zotero && b.zotero && a.zotero !== b.zotero) {
+        throw new ToolError(`${other.id} and ${id} match different Zotero items, and both would move to ${keepRow.id}; they may be different editions. Trash one of them at a time, or make one the keeper.`);
+      }
+    }
+    filed.push({ id, filing });
   }
 }
 
