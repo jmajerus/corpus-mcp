@@ -138,6 +138,25 @@ def move_folders(health, library, folders, stamp):
         catalogue.close()
 
 
+def in_place(library, path):
+    """Whether the book folder is a real folder at that path, with no link at it or at its author folder: a linked
+    author folder could lead to a folder a record points to under another path."""
+    folder = library / path
+    return folder.is_dir() and folder.resolve() == folder  # library is already resolved
+
+
+def snapshot(folder):
+    """Every entry under a folder with what changes when it is written to, to see cheaply whether anything did."""
+    def fail(error):
+        raise error
+    entries = {}
+    for parent, folders, files in os.walk(folder, onerror=fail):
+        for p in [parent, *(os.path.join(parent, n) for n in folders + files)]:
+            st = os.lstat(p)
+            entries[p] = (st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return entries
+
+
 def move_folder(health, library, f, by_size, holding, catalogue):
     path, name = f['path'], f['path'].split('/')[1]
 
@@ -145,9 +164,10 @@ def move_folder(health, library, f, by_size, holding, catalogue):
         event(f['id'], name, folder_skipped={'path': path, 'reason': reason})
 
     folder = library / path
-    if folder.is_symlink() or not folder.is_dir() or not folder.resolve().is_relative_to(library):
-        skip('The folder is no longer there.')
+    if not in_place(library, path):
+        skip('The folder is no longer there, or is reached through a link.')
         return
+    before = snapshot(folder)
     book_files = health.orphan_book_files(folder, by_size)
     # Names, sizes and contents: a file replaced by another of the same size is a change too.
     if sorted((x['file'], x['bytes'], x['sha256']) for x in book_files) != sorted((x['file'], x['bytes'], x['sha256']) for x in f['files']):
@@ -160,10 +180,21 @@ def move_folder(health, library, f, by_size, holding, catalogue):
     target = holding / path
     catalogue.execute('BEGIN IMMEDIATE')
     try:
+        # Hashing, and waiting for the lock, take time: look again right before the move. Nothing can lock out a
+        # program writing to the folder itself, but the move is a single rename, so whatever such a program writes
+        # after this look is in the holding folder with the rest.
+        if not in_place(library, path) or snapshot(folder) != before:
+            skip('Its files changed while it was being checked. Check again.')
+            return
         if catalogue.execute('SELECT 1 FROM books WHERE path = ?', (path,)).fetchone():
             skip('A record points to this folder now.')
             return
-        move(folder, target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.rename(folder, target)  # never copied and deleted, which could lose a file added meanwhile
+        except OSError as error:
+            skip(f'It could not be moved to {target}: {error.strerror}.')
+            return
         try:
             folder.parent.rmdir()  # the author folder, if this was its last book
         except OSError:

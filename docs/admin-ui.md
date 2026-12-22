@@ -595,7 +595,8 @@ check again. Nothing is deleted:
 - **Move folders aside** (Folders with no record): the ticked folders move to
   `.corpus-holding/<library>/<time>/` beside the library, keeping their paths.
   A folder moves only if no record points to it now (asked of `metadata.db`
-  while holding its write lock through the move) and its book files are the
+  while holding its write lock through the move), neither it nor its author
+  folder is a link, nothing in it changes while it is checked, and its book files are the
   ones the check listed; a leftover folder also only if every book file still
   matches a book in the library. Leftover and empty folders start ticked, lost
   ones unticked. Empty author folders left behind are removed.

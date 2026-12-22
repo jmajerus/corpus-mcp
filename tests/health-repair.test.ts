@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -172,7 +172,7 @@ it("checks each repair again on the host and leaves alone what changed since the
     expect.objectContaining({ calibre_id: 41, folder_skipped: { path: "Ann Author/Kept (41)", reason: expect.stringMatching(/files changed since the check/) } }),
     expect.objectContaining({ calibre_id: 1, folder_skipped: { path: "Ann Author/Kept (1)", reason: "A record points to this folder now." } }),
     expect.objectContaining({ calibre_id: 612, folder_skipped: { path: "Unknown/Lost Book (612)", reason: expect.stringMatching(/files changed since the check/) } }),
-    expect.objectContaining({ calibre_id: 9, folder_skipped: { path: "Unknown/Gone (9)", reason: "The folder is no longer there." } }),
+    expect.objectContaining({ calibre_id: 9, folder_skipped: { path: "Unknown/Gone (9)", reason: "The folder is no longer there, or is reached through a link." } }),
     expect.objectContaining({ calibre_id: 2, record_skipped: "Calibre-Web still links to it: book_shelf_link (1)." }),
     expect.objectContaining({ calibre_id: 1, record_skipped: "Its folder is back on disk. Check again." }),
     expect.objectContaining({ calibre_id: 5, record_skipped: "The record is no longer in Calibre under this id." }),
@@ -271,4 +271,49 @@ it("stages the rest of a lost folder when the Upload page refuses one file", asy
   const out = stageHealthFolder(c, config, "Unknown/Lost Book (612)");
   expect(out.skipped).toContainEqual({ file: "Empty.epub", reason: "The uploaded file is empty." });
   expect(out.staged.map(x => x.file)).toContain("Lost Book.epub");
+});
+
+it("leaves a folder whose author folder has become a link, even to one inside the library", () => {
+  // Book 1's own folder, reached by another path that no record has.
+  fs.symlinkSync(path.join(lib, "Ann Author"), path.join(lib, "Linked Author"));
+  const out = runRepair({ library: "main", folders: [{ path: "Linked Author/Kept (1)", id: 1, kind: "leftover", files: [{ file: "Kept - Ann Author.pdf", bytes: pdf.length, sha256: digest(pdf) }] }] });
+  expect(out.status, out.stderr).toBe(0);
+  expect(events(out.stdout)[0].folder_skipped.reason).toMatch(/reached through a link/);
+  expect(fs.existsSync(path.join(lib, "Ann Author", "Kept (1)"))).toBe(true);
+  expect(holding()).toEqual([]);
+});
+
+it("leaves a folder whose files change while the repair waits for Calibre's lock", async () => {
+  const file = path.join(lib, "Ann Author", "Kept (41)", "Kept - Ann Author.pdf");
+  // The script says when it has checked the files and is about to ask for the lock this test holds.
+  const ready = path.join(root, "ready"), wrapper = path.join(root, "waiting.py");
+  fs.writeFileSync(wrapper, `import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location('repair', ${JSON.stringify(repair)}); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+load = m.health_module
+def health_module():
+ h = load(); size_of = h.size_of
+ def told(p):
+  pathlib.Path(${JSON.stringify(ready)}).touch(); return size_of(p)
+ h.size_of = told; return h
+m.health_module = health_module
+m.main()
+`);
+  const lock = new Database(path.join(lib, "metadata.db"));
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    const child = spawn("python3", ["-B", wrapper, lib, appDb, "--apply"], { env: { ...process.env, PYTHONPATH: pyRoot, CORPUS_BACKUP_DIR: backups } });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", d => { stdout += d; });
+    child.stderr.on("data", d => { stderr += d; });
+    const closed = new Promise<number | null>(done => child.on("close", done));
+    child.stdin.end(JSON.stringify({ library: "main", folders: [{ path: "Ann Author/Kept (41)", id: 41, kind: "leftover", files: [{ file: "Kept - Ann Author.pdf", bytes: pdf.length, sha256: digest(pdf) }] }] }));
+    for (let i = 0; i < 1000 && !fs.existsSync(ready) && child.exitCode === null; i++) await new Promise(done => setTimeout(done, 5));
+    expect(fs.existsSync(ready), stderr).toBe(true);
+    fs.writeFileSync(file, Buffer.alloc(pdf.length, 1));
+    lock.exec("ROLLBACK");
+    expect(await closed, stderr).toBe(0);
+    expect(events(stdout)[0].folder_skipped.reason).toMatch(/changed while it was being checked/);
+  } finally { lock.close(); }
+  expect(fs.existsSync(file)).toBe(true);
+  expect(holding()).toEqual([]);
 });
