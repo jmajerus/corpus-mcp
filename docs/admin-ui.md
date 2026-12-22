@@ -738,7 +738,12 @@ file hashes must still match the reviewed plan, and previews expire after an hou
 Resolution copies unique formats and supplementary files, unions tags, fills missing
 identifiers/descriptive fields and a missing cover, verifies file hashes, then moves
 the duplicates to Calibre's trash. With several duplicates in a group, a missing format
-or field comes from the first that has it. The keeper's UUID and existing formats remain stable.
+or field comes from the first that has it. Each record marked Trash says which of its
+formats are added to the keeper, and warns when a file would go to the trash with it (the
+keeper has a different file in that format) or block the merge. corpus-mcp has a digest
+only of each record's indexed file, so for other formats of equal or unknown size the
+warning says "if the two files differ"; the preview compares the files themselves.
+The keeper's UUID and existing formats remain stable.
 The index refreshes after success or a partial failure. The change log records review
 choices, format/tag changes, resolutions, and interrupted resolutions.
 

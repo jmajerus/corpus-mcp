@@ -51,6 +51,37 @@ function filingClash(g,b,trash){
 function pickTrash(g,keep,ids){const out=[];for(const id of ids){const b=g.books.find(x=>x.id===id);if(b&&trashable(g,keep,b)&&!filingClash(g,b,out))out.push(id);}return out;}
 /** The records that may be trashed into keeper: paired with it directly, no old quotes, quotes and filing that can move, and that pair writable. */
 function trashable(g,keep,b){const p=direct(g).get(pairKey(keep,b.id));return b.id!==keep&&!!p&&p.writable&&!referenced(b)&&!anchorBlock(keep,b)&&!filingBlock(g,keep,b);}
+/** Whether two records' files in a format are the same: true or false when known, else null. A digest is kept only
+ * for each record's indexed file; for the others, different sizes still show different files. */
+function sameFile(a,b,f){
+ if(a.sha256&&b.sha256&&(a.format||'').toUpperCase()===f&&(b.format||'').toUpperCase()===f)return a.sha256===b.sha256;
+ const x=(a.sizes||{})[f],y=(b.sizes||{})[f];
+ return x&&y&&x!==y?false:null;
+}
+/** As Review in tools/calibre-duplicates.py: what the merge does with the formats of b, marked Trash. The keeper takes a
+ * format it lacks from the first record that has it; add: those from b; rest: those it gets elsewhere, unless identical. */
+function formatFates(g,s,b){
+ const owner=new Map(),keeper=g.books.find(x=>x.id===s.keep);
+ for(const f of keeper.formats)owner.set(f,keeper);
+ for(const id of s.trash){
+  const o=g.books.find(x=>x.id===id);
+  if(o===b)break;
+  for(const f of o.formats)if(!owner.has(f))owner.set(f,o);
+ }
+ const add=[],rest=[];
+ for(const f of b.formats){const o=owner.get(f);if(!o)add.push(f);else{const same=sameFile(o,b,f);if(same!==true)rest.push({f,from:o.id,differs:same===false});}}
+ return {add,rest};
+}
+function formatLines(g,s,b){
+ const {add,rest}=formatFates(g,s,b),lines=[];
+ if(add.length)lines.push('<p class="note">Its '+esc(add.join(' and '))+(add.length>1?' files are':' is')+' added to the keeper.</p>');
+ for(const {f,from,differs} of rest){
+  const lead=from===s.keep?(differs?'Its '+f+' differs from the keeper’s. ':'The keeper has its own '+f+'. If the two files differ, '):(differs?'Its '+f+' differs from the one in '+from+', also marked Trash, and the keeper has none. ':from+', also marked Trash, has a '+f+' too, and the keeper has none. If the two files differ, ');
+  const fate=from===s.keep?(s.conflicts?'this one goes to the trash with the record.':'the merge is blocked until you tick “Retain the keeper’s versions” below; this one then goes to the trash with the record.'):'the merge is blocked. Trash one of them at a time, or make one the keeper.';
+  lines.push('<p class="warning">'+esc(lead+(differs?fate.charAt(0).toUpperCase()+fate.slice(1):fate))+'</p>');
+ }
+ return lines.join('');
+}
 /** Whether the group needs the same-edition confirmation for some record to move its filing. */
 function needsEdition(g,keep){return g.books.some(b=>{if(b.id===keep||referenced(b))return false;const x=filingBlock(g,keep,b);return x?x.kind==='edition':(!!state[g.key]?.edition&&filed(b)&&!direct(g).get(pairKey(keep,b.id))?.same_edition);});}
 function init(g){
@@ -97,7 +128,7 @@ function render() {
    const am=trash&&b.anchor_moves?b.anchor_moves[s.keep]:null;
    const moves=trash?[b.references.tag_proposals?'tag proposal'+(g.books.find(k=>k.id===s.keep)?.references.tag_proposals?' (combined with the keeper’s)':''):null,filed(b)?'citekey and Zotero link':null,am&&(am.moves||am.orphaned)?(am.moves+am.orphaned)+' quote'+(am.moves+am.orphaned===1?'':'s')+(am.orphaned?' ('+am.orphaned+' already lost, to find again)':''):null].filter(Boolean):[];
    return '<div class="member'+(keep?' keep':trash?' trash':'')+'"><img class="cover" src="/api/books/'+encodeURIComponent(b.id)+'/cover" alt="" loading="lazy" onerror="this.remove()"><h3>'+bookLink(b.id,b.title)+'</h3><p>'+esc(b.id)+' · '+esc(b.authors.join('; '))+' · '+esc(b.year??'Year unknown')+'</p><p>Formats: '+esc(b.formats.join(', ')||'none')+' · '+esc(b.status)+(b.file_size?' · '+esc((b.file_size/1048576).toFixed(1))+' MiB':'')+'</p>'+(b.error?'<p class="warning">'+esc(b.error)+'</p>':'')+'<p>'+Object.entries(b.identifiers).map(([k,v])=>esc(k+': '+v)).join(' · ')+'</p><p>Saved references: '+esc(refs||'none')+'</p><p'+(b.cover_colour!==null&&b.cover_colour<5?' class="warning"':'')+'>'+esc(looks.join(' · '))+'</p>'+(b.id===g.suggested_keep?'<p class="note">Suggested keeper: it '+esc(g.suggested_because)+'.</p>':'')+calibreLink
-    +'<p class="choice"><label><input type="radio" name="keep-'+n+'" data-keep="'+n+'" value="'+esc(b.id)+'" '+(keep?'checked':'')+'> Keep</label><label><input type="checkbox" data-trash="'+n+'" value="'+esc(b.id)+'" '+(trash?'checked ':'')+(canTrash?'':'disabled')+'> Trash</label></p>'+(why?'<p class="note">'+esc(why)+'</p>':'')+(moves.length?'<p class="note">Its '+esc(moves.join(' and '))+' move to the keeper.</p>':'')+'</div>';
+    +'<p class="choice"><label><input type="radio" name="keep-'+n+'" data-keep="'+n+'" value="'+esc(b.id)+'" '+(keep?'checked':'')+'> Keep</label><label><input type="checkbox" data-trash="'+n+'" value="'+esc(b.id)+'" '+(trash?'checked ':'')+(canTrash?'':'disabled')+'> Trash</label></p>'+(why?'<p class="note">'+esc(why)+'</p>':'')+(trash?formatLines(g,s,b):'')+(moves.length?'<p class="note">Its '+esc(moves.join(' and '))+' move to the keeper.</p>':'')+'</div>';
   }).join('')+'</div>'+contentsTable(g)+'<details><summary>'+g.pairs.length+' match'+(g.pairs.length===1?'':'es')+'</summary><ul class="matches">'+g.pairs.map((p,i)=>'<li>'+esc(p.books[0].id)+' ↔ '+esc(p.books[1].id)+': '+p.evidence.map(esc).join(', ')+(p.dismissed?' · <em>reviewed: keep both</em>':'')+' <button data-dismiss="'+n+':'+i+'" '+(!canWrite?'disabled':'')+'>'+(p.dismissed?'Reopen':'Keep both')+'</button></li>').join('')+'</ul></details>'
    +(needsEdition(g,s.keep)?'<p><label><input type="checkbox" data-edition="'+n+'" '+(s.edition?'checked':'')+'> These records are the keeper’s edition: move their citekeys and Zotero links to it</label></p>':'')+'<p><label><input type="checkbox" data-conflicts="'+n+'" '+(s.conflicts?'checked':'')+'> Retain the keeper’s versions when records have different files in the same format</label></p><div class="actions"><button data-preview="'+n+'" '+(ready(g)?'':'disabled')+'>Preview this group</button>'+(!g.writable?'<span class="note">Only records in the writable library can be resolved.</span>':'')+'</div></section>';
  }).join('') || '<p>No duplicate candidates match. Previously reviewed pairs reappear if their metadata, file hash, or references change.</p>';
