@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Config } from "./config.js";
-import { assertDuplicateMovable, duplicatePairs, duplicateReferences } from "./duplicates.js";
-import { latestHealthReport } from "./health.js";
+import { assertDuplicateMovable, bookFiling, duplicatePairs, duplicateReferences, filingReferences } from "./duplicates.js";
+import { type HealthBackup, latestHealthReport } from "./health.js";
 import { UPLOAD_EXTENSIONS, stageUpload } from "./upload.js";
-import { type Corpus, ToolError } from "./tools.js";
+import { type BookRow, type Corpus, ToolError } from "./tools.js";
 
 /**
  * Library health repairs (PLAN.md, Library health, stage 2): the latest report's findings as a plan for
@@ -27,6 +27,8 @@ export interface RepairSelection {
 export interface RepairPlan {
   library: string;
   backups: boolean;
+  /** The backups as the check saw them: the host moves only those still the same. */
+  backup_items?: HealthBackup[];
   folders: { path: string; id: number; kind: "leftover" | "lost" | "empty"; files: { file: string; bytes: number; sha256: string }[]; bytes: number }[];
   records: { calibre_id: number; uuid: string; title: string; book_id: string; references: Record<string, number>;
     keeper: { id: number; uuid: string; book_id: string; title: string } | null; blockers: string[] }[];
@@ -52,7 +54,11 @@ export function repairPlan(c: Corpus, config: Config, selection: RepairSelection
   if (selection.backups && !r.counts.corpus_backups) throw new ToolError("The last check found no corpus-mcp backups in the library folder.");
 
   const plan: RepairPlan = { library, backups: !!selection.backups, folders: [], records: [] };
-  if (plan.backups) plan.backups_found = { count: r.counts.corpus_backups, bytes: r.corpus_backups.bytes, to: r.backups?.dir ?? null };
+  if (plan.backups) {
+    if (!r.corpus_backups.items) throw new ToolError("The last check predates the backup list, which a repair compares. Check again.");
+    plan.backup_items = r.corpus_backups.items;
+    plan.backups_found = { count: r.counts.corpus_backups, bytes: r.corpus_backups.bytes, to: r.backups?.dir ?? null };
+  }
 
   const orphans = new Map(r.orphans.map(o => [o.path, o]));
   for (const p of folders) {
@@ -93,8 +99,37 @@ export function repairPlan(c: Corpus, config: Config, selection: RepairSelection
       }
       plan.records.push({ calibre_id: m.id, uuid: m.uuid, title: m.title, book_id: sel.book_id, references, keeper, blockers });
     }
+    for (const { records: clash, message } of keeperConflicts(c, plan.records)) for (const x of clash) x.blockers.push(message);
   }
   return plan;
+}
+
+/**
+ * Records whose citekeys or Zotero items would all move to one keeper: each is checked against the keeper's own
+ * filing, but not against each other, so two that are filed differently (the keeper having neither) would leave
+ * only the first one's filing. Such records are kept apart: a repair takes one of them at a time.
+ */
+function keeperConflicts(c: Corpus, records: RepairPlan["records"]) {
+  const byUuid = c.db.prepare<[string], BookRow>("SELECT * FROM books WHERE uuid = ?");
+  const groups = new Map<string, { x: RepairPlan["records"][number]; citekey: string | null; zotero: string | null }[]>();
+  for (const x of records) {
+    if (!x.keeper || !filingReferences(duplicateReferences(c, x.uuid))) continue;
+    const row = byUuid.get(x.uuid);
+    if (!row) continue; // assertDuplicateMovable already blocks a record the index no longer has
+    const f = bookFiling(c, row);
+    const list = groups.get(x.keeper.uuid) ?? [];
+    list.push({ x, citekey: f.citekey?.toLowerCase() ?? null, zotero: f.zotero });
+    groups.set(x.keeper.uuid, list);
+  }
+  const conflicts: { records: RepairPlan["records"]; message: string }[] = [];
+  for (const list of groups.values()) {
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      const a = list[i], b = list[j];
+      const differ = (a.citekey && b.citekey && a.citekey !== b.citekey) || (a.zotero && b.zotero && a.zotero !== b.zotero);
+      if (differ) conflicts.push({ records: [a.x, b.x], message: `${a.x.book_id} and ${b.x.book_id} are filed differently (citekey or Zotero item) and would both move to ${a.x.keeper!.book_id}. Remove one of them at a time.` });
+    }
+  }
+  return conflicts;
 }
 
 /**
@@ -110,6 +145,8 @@ export function assertRecordsRemovable(c: Corpus, library: string, plan: RepairP
     const references = Object.entries(duplicateReferences(c, x.uuid)).filter(([, n]) => n > 0);
     if (references.length) throw new ToolError(`${x.book_id} has saved references since the preview (${refsText(Object.fromEntries(references))}). Preview again.`);
   }
+  const conflict = keeperConflicts(c, plan.records)[0];
+  if (conflict) throw new ToolError(`${conflict.message} Preview again.`);
 }
 
 /** The repairs an apply sends: a record with blockers stays as it is. */
@@ -142,8 +179,13 @@ export function stageHealthFolder(c: Corpus, config: Config, folderPath: string,
     if (data.length !== f.bytes || createHash("sha256").update(data).digest("hex") !== f.sha256) {
       skipped.push({ file: f.file, reason: "corpus-mcp's copy differs from the file the check saw. Refresh, then try again." }); continue;
     }
-    const result = stageUpload(c, config, path.basename(f.file), data, actor);
-    staged.push({ file: f.file, id: result.id });
+    try {
+      staged.push({ file: f.file, id: stageUpload(c, config, path.basename(f.file), data, actor).id });
+    } catch (error) {
+      // One file the Upload page refuses (empty, too large, staging full) leaves the rest to be staged.
+      if (!(error instanceof ToolError)) throw error;
+      skipped.push({ file: f.file, reason: error.message });
+    }
   }
   return { path: o.path, staged, skipped };
 }

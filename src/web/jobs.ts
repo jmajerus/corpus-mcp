@@ -93,7 +93,7 @@ async function load() {
         (it.cover_set ? '<p>Cover set from ' + esc(it.cover_set.source === "otl" ? "the Open Textbook Library" : it.cover_set.source) + ' (' + esc(it.cover_set.label) + '). Previous cover saved in ' + esc(it.cover_set.backup) + '</p>' : "") +
         (it.cover_skipped ? '<p class="status-failed">Cover not set: ' + esc(it.cover_skipped) + '</p>' : "") +
         (it.repair_review ? repairReview(it.repair_review, library) : "") +
-        (it.backups_moved ? '<p>' + esc(plural(it.backups_moved.count, "backup")) + ' (' + esc(bytes(it.backups_moved.bytes)) + ') moved to <span class="path">' + esc(it.backups_moved.to) + '</span>' + (it.backups_moved.skipped ? '; ' + esc(plural(it.backups_moved.skipped, "backup")) + ' left in place, a file of that name already being there' : '') + '.</p>' : "") +
+        (it.backups_moved ? '<p>' + esc(plural(it.backups_moved.count, "backup")) + ' (' + esc(bytes(it.backups_moved.bytes)) + ') moved to <span class="path">' + esc(it.backups_moved.to) + '</span>' + (it.backups_moved.skipped ? '; ' + esc(plural(it.backups_moved.skipped, "backup")) + ' left in place, a file of that name already being there' : '') + (it.backups_moved.changed ? '; ' + esc(plural(it.backups_moved.changed, "backup")) + ' left in place, being new or changed since the check' : '') + '.</p>' : "") +
         (it.backups_skipped ? '<p class="status-failed">Backups not moved: ' + esc(it.backups_skipped) + '</p>' : "") +
         (it.folder_moved ? '<p>Moved aside to <span class="path">' + esc(it.folder_moved.to) + '</span> (' + esc(bytes(it.folder_moved.bytes)) + ').</p>' : "") +
         (it.folder_skipped ? '<p class="status-failed">Left in place: ' + esc(it.folder_skipped.reason) + '</p>' : "") +

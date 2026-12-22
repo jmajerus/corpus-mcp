@@ -103,7 +103,7 @@ export interface JobItem {
     | { action: "folder"; path: string; kind: string; bytes: number; files: { file: string; bytes: number }[] }
     | { action: "record"; book_id: string; references: Record<string, number>; keeper: { book_id: string; title: string } | null; blockers: string[] };
   /** What the repair apply did, or why it left an item alone. */
-  backups_moved?: { count: number; bytes: number; to: string; skipped: number };
+  backups_moved?: { count: number; bytes: number; to: string; skipped: number; changed?: number };
   backups_skipped?: string;
   folder_moved?: { path: string; to: string; bytes: number; kind: string };
   folder_skipped?: { path: string; reason: string };
@@ -448,7 +448,7 @@ export class JobRunner {
       if (item.added_format) changes.push({ ...base, kind: "format_added", detail: `${item.source_format} → ${item.added_format}` });
       // A folder no record points to, or the backups, belong to no book: the folder's id may be another book's.
       if (item.backups_moved) changes.push({ ...base, book_id: null, calibre_uuid: null, kind: "backups_moved",
-        detail: `${item.backups_moved.count} moved to ${item.backups_moved.to}${item.backups_moved.skipped ? ` (${item.backups_moved.skipped} already there, left in place)` : ""}` });
+        detail: `${item.backups_moved.count} moved to ${item.backups_moved.to}${item.backups_moved.skipped ? ` (${item.backups_moved.skipped} already there, left in place)` : ""}${item.backups_moved.changed ? ` (${item.backups_moved.changed} new or changed since the check, left in place)` : ""}` });
       if (item.folder_moved) changes.push({ ...base, book_id: null, calibre_uuid: null, title: item.folder_moved.path, kind: "folder_moved_aside", detail: JSON.stringify(item.folder_moved) });
       if (item.record_removed) changes.push({ ...base, kind: "record_removed", detail: JSON.stringify(item.record_removed) });
       if (item.cover_set) changes.push({ ...base, kind: "cover_set", detail: `${item.cover_set.source === "otl" ? "Open Textbook Library" : item.cover_set.source}: ${item.cover_set.label}` });

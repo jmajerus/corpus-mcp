@@ -4,15 +4,16 @@ calibre-debug -e SCRIPT -- LIBRARY APP_DB --apply.
 
 Reads the plan on stdin:
   {"library": "main",
-   "backups": true,
+   "backups": true, "backup_items": [{"name", "bytes", "mtime"}, ...],
    "folders": [{"path": "Author/Title (41)", "id": 41, "kind": "leftover", "files": [{"file", "bytes"}, ...]}, ...],
    "records": [{"calibre_id", "uuid", "title"}, ...]}
 
 Nothing is deleted:
   backups  corpus-mcp's metadata.db.before-* backups at the top of the library move to CORPUS_BACKUP_DIR,
-           the backup folder beside the library, whose pruning then applies to them.
+           the backup folder beside the library, whose pruning then applies to them; only those the check
+           listed, with the same size and time (a backup with its .files folder moves as one, or not at all).
   folders  a folder no record points to moves to .corpus-holding/<library>/<stamp>/ beside the library, if
-           no record points to it now, its book files are the ones the check listed, and a folder the check
+           no record points to it now (asked of metadata.db under its write lock, held through the move), its book files are the ones the check listed, and a folder the check
            found leftover still has every book file matching a record's file (by size, then SHA-256).
   records  a record whose folder is missing goes from metadata.db (Calibre's remove_books; with no folder
            there is nothing to trash), if its folder is still missing and Calibre-Web links nothing to it.
@@ -65,6 +66,12 @@ def read_plan(stream, id_suffix):
         raise RepairPlanError(f'At most {MAX_FOLDERS} folders and {MAX_RECORDS} records in one repair.')
     if not plan.get('backups') and not folders and not records:
         raise RepairPlanError('The repair plan has nothing to do.')
+    if plan.get('backups'):
+        items = plan.get('backup_items')
+        if not isinstance(items, list) or not items or any(
+                not isinstance(x, dict) or not isinstance(x.get('name'), str) or not x['name'].startswith('metadata.db.before-')
+                or '/' in x['name'] or '\\' in x['name'] or not isinstance(x.get('bytes'), int) or not isinstance(x.get('mtime'), int) for x in items):
+            raise RepairPlanError('The backups need listing as the check saw them.')
     for f in folders:
         path = f.get('path') if isinstance(f, dict) else None
         parts = path.split('/') if isinstance(path, str) else []
@@ -92,7 +99,7 @@ def move(source, destination):
         shutil.move(str(source), str(destination))
 
 
-def move_backups(library, backup_dir):
+def move_backups(health, library, backup_dir, items):
     if not backup_dir or backup_dir.resolve() == library:
         event(0, 'corpus-mcp backups', backups_skipped='There is no backup folder beside the library to move them to.')
         return
@@ -100,52 +107,70 @@ def move_backups(library, backup_dir):
     backups = {}
     for item in sorted(library.glob('metadata.db.before-*')):
         backups.setdefault(item.name.removesuffix('.files'), []).append(item)
-    moved, size, skipped = 0, 0, 0
+    seen = {x['name']: (x['bytes'], x['mtime']) for x in items}
+    moved, size, skipped, changed = 0, 0, 0, 0
     for parts in backups.values():
+        # One the check didn't list, or that has changed since, stays: the preview didn't show it.
+        if any(seen.get(p.name) != (health.size_of(p), int(p.lstat().st_mtime)) for p in parts):
+            changed += 1
+            continue
         if any((backup_dir / p.name).exists() or (backup_dir / p.name).is_symlink() for p in parts):
             skipped += 1
             continue
         for item in parts:
-            size += sum(p.lstat().st_size for p in item.rglob('*') if p.is_file()) if item.is_dir() else item.lstat().st_size
+            size += health.size_of(item)
             move(item, backup_dir / item.name)
         moved += 1
-    event(0, 'corpus-mcp backups', backups_moved={'count': moved, 'bytes': size, 'to': str(backup_dir), 'skipped': skipped})
+    event(0, 'corpus-mcp backups', backups_moved={'count': moved, 'bytes': size, 'to': str(backup_dir), 'skipped': skipped, 'changed': changed})
 
 
 def move_folders(health, library, folders, stamp):
     records = health.load_records(library)
-    by_path = {r['path'] for r in records.values()}
     by_size = health.record_files_by_size(records, library)
     holding = library.parent / '.corpus-holding' / library.name / stamp
-    for f in folders:
-        path, name = f['path'], f['path'].split('/')[1]
+    # metadata.db's write lock, taken per folder from the last look at its records through the move: Calibre and
+    # Calibre-Web wait, so no record can come to point at a folder as it leaves.
+    catalogue = sqlite3.connect(str(library / 'metadata.db'), timeout=30, isolation_level=None)
+    try:
+        for f in folders:
+            move_folder(health, library, f, by_size, holding, catalogue)
+    finally:
+        catalogue.close()
 
-        def skip(reason):
-            event(f['id'], name, folder_skipped={'path': path, 'reason': reason})
 
-        folder = library / path
-        if path in by_path:
+def move_folder(health, library, f, by_size, holding, catalogue):
+    path, name = f['path'], f['path'].split('/')[1]
+
+    def skip(reason):
+        event(f['id'], name, folder_skipped={'path': path, 'reason': reason})
+
+    folder = library / path
+    if folder.is_symlink() or not folder.is_dir() or not folder.resolve().is_relative_to(library):
+        skip('The folder is no longer there.')
+        return
+    book_files = health.orphan_book_files(folder, by_size)
+    # Names, sizes and contents: a file replaced by another of the same size is a change too.
+    if sorted((x['file'], x['bytes'], x['sha256']) for x in book_files) != sorted((x['file'], x['bytes'], x['sha256']) for x in f['files']):
+        skip('Its files changed since the check. Check again.')
+        return
+    if f['kind'] == 'leftover' and health.orphan_kind(book_files) != 'leftover':
+        skip('Not every book file in it matches a book in the library any more. Check again.')
+        return
+    size = health.size_of(folder)
+    target = holding / path
+    catalogue.execute('BEGIN IMMEDIATE')
+    try:
+        if catalogue.execute('SELECT 1 FROM books WHERE path = ?', (path,)).fetchone():
             skip('A record points to this folder now.')
-            continue
-        if folder.is_symlink() or not folder.is_dir() or not folder.resolve().is_relative_to(library):
-            skip('The folder is no longer there.')
-            continue
-        book_files = health.orphan_book_files(folder, by_size)
-        # Names, sizes and contents: a file replaced by another of the same size is a change too.
-        if sorted((x['file'], x['bytes'], x['sha256']) for x in book_files) != sorted((x['file'], x['bytes'], x['sha256']) for x in f['files']):
-            skip('Its files changed since the check. Check again.')
-            continue
-        if f['kind'] == 'leftover' and health.orphan_kind(book_files) != 'leftover':
-            skip('Not every book file in it matches a book in the library any more. Check again.')
-            continue
-        size = health.size_of(folder)
-        target = holding / path
+            return
         move(folder, target)
         try:
             folder.parent.rmdir()  # the author folder, if this was its last book
         except OSError:
             pass
-        event(f['id'], name, folder_moved={'path': path, 'to': str(target), 'bytes': size, 'kind': f['kind']})
+    finally:
+        catalogue.execute('ROLLBACK')
+    event(f['id'], name, folder_moved={'path': path, 'to': str(target), 'bytes': size, 'kind': f['kind']})
 
 
 def app_db_links(web, book_id):
@@ -214,7 +239,7 @@ def main():
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S-%f')
     if plan.get('backups'):
         backup_dir = os.environ.get('CORPUS_BACKUP_DIR')
-        move_backups(library, pathlib.Path(backup_dir) if backup_dir else None)
+        move_backups(health, library, pathlib.Path(backup_dir) if backup_dir else None, plan['backup_items'])
     if folders:
         move_folders(health, library, folders, stamp)
     if records:

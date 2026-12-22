@@ -588,11 +588,14 @@ check again. Nothing is deleted:
 
 - **Move old backups out of the library** (the Backups section): corpus-mcp's
   `metadata.db.before-*` backups at the top of the library move to the backup
-  folder beside it. That folder keeps the newest 20 and any from the last 30
-  days, so the next write job prunes the older ones.
+  folder beside it. Only the backups the check listed move, and only if their
+  size and time are unchanged; a backup and its `.files` folder move together.
+  That folder keeps the newest 20 and any from the last 30 days, so the next
+  write job prunes the older ones.
 - **Move folders aside** (Folders with no record): the ticked folders move to
   `.corpus-holding/<library>/<time>/` beside the library, keeping their paths.
-  A folder moves only if no record points to it now and its book files are the
+  A folder moves only if no record points to it now (asked of `metadata.db`
+  while holding its write lock through the move) and its book files are the
   ones the check listed; a leftover folder also only if every book file still
   matches a book in the library. Leftover and empty folders start ticked, lost
   ones unticked. Empty author folders left behind are removed.
@@ -604,7 +607,9 @@ check again. Nothing is deleted:
   whole folder is missing. Choose another copy to move its saved references to
   (quote anchors, citekey, Zotero filing, tag proposal), as a duplicate merge
   moves them; its old UUID then leads to that copy. With no other copy, a record
-  that has saved references or quote-mcp quotes is left as it is. The apply
+  that has saved references or quote-mcp quotes is left as it is. Two records
+  filed differently (citekey or Zotero item) can't move to the same copy in one
+  repair. The apply
   backs up `metadata.db`, and skips a record Calibre-Web still links to (a
   shelf, reading status) or whose folder is back.
 

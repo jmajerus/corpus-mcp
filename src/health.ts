@@ -11,6 +11,8 @@ import type { Corpus } from "./tools.js";
 
 /** sha256 is absent from reports made before repairs compared file contents. */
 export interface HealthFile { file: string; bytes: number; sha256?: string; matches: { id: number; format: string }[] }
+export interface HealthBackup { name: string; bytes: number; mtime: number }
+
 export interface HealthReport {
   version: number; checked_at: string; library: string; records: number;
   /** Where metadata.db is, when Calibre-Web keeps the library split; `library` is then the book folders. */
@@ -21,7 +23,8 @@ export interface HealthReport {
     record: { title: string; path: string; folder_exists: boolean } | null }[];
   cover_unflagged: { id: number; title: string; path: string }[];
   strays: { path: string; kind: "file" | "folder"; bytes: number }[];
-  corpus_backups: { count: number; bytes: number };
+  /** items: each backup (file or .files folder) as the check saw it; absent in reports before repairs compared them. */
+  corpus_backups: { count: number; bytes: number; items?: HealthBackup[] };
   backups: { dir: string; exists: boolean; count: number; bytes: number } | null;
   app_db: { checked: boolean; missing_links: { table: string; book_id: number; count: number }[] };
 }

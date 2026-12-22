@@ -148,7 +148,7 @@ def main():
         if name in CALIBRE_TOP:
             continue
         if name.startswith('metadata.db.before-'):
-            corpus_backups.append({'name': name, 'bytes': size_of(top)})
+            corpus_backups.append({'name': name, 'bytes': size_of(top), 'mtime': int(top.lstat().st_mtime)})
             continue
         if top.is_symlink() or not top.is_dir():
             strays.append({'path': name, 'kind': 'file', 'bytes': size_of(top)})
@@ -199,7 +199,8 @@ def main():
                    'strays': len(strays), 'corpus_backups': len(corpus_backups), 'app_db_missing_links': len(app_db['missing_links'])},
         'records_missing': capped(records_missing), 'orphans': capped(orphans), 'cover_unflagged': capped(cover_unflagged),
         'strays': capped(strays),
-        'corpus_backups': {'count': len(corpus_backups), 'bytes': sum(b['bytes'] for b in corpus_backups)},
+        # Every backup, uncapped (there are few): a repair moves only those still as the check saw them.
+        'corpus_backups': {'count': len(corpus_backups), 'bytes': sum(b['bytes'] for b in corpus_backups), 'items': corpus_backups},
         'backups': backups, 'app_db': {**app_db, 'missing_links': capped(app_db['missing_links'])},
     }
     print('@@health ' + json.dumps(report, sort_keys=True), flush=True)

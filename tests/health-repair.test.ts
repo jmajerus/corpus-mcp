@@ -80,6 +80,8 @@ const runCheck = () => {
   expect(out.status, out.stderr).toBe(0);
   return out.stdout;
 };
+/** The backups as the check lists them, for a plan sent straight to the repair script. */
+const backupItems = () => JSON.parse(runCheck().split("\n").find(l => l.startsWith("@@health "))!.slice(9)).corpus_backups.items;
 const runRepair = (plan: unknown) => spawnSync("python3", ["-B", repair, lib, appDb, "--apply"], {
   input: JSON.stringify(plan), encoding: "utf8", env: { ...process.env, PYTHONPATH: pyRoot, CORPUS_BACKUP_DIR: backups } });
 const events = (out: string) => out.split("\n").filter(l => l.startsWith("@@change ")).map(l => JSON.parse(l.slice(9)));
@@ -212,10 +214,14 @@ it("moves a backup and its .files folder together, leaving both when either is a
   fs.mkdirSync(backups, { recursive: true });
   fs.writeFileSync(path.join(lib, "metadata.db.before-duplicates-1"), "db");
   fs.mkdirSync(path.join(backups, "metadata.db.before-duplicates-1.files"));
-  const out = runRepair({ library: "main", backups: true });
+  const items = backupItems();
+  // Made after the check, so not in the preview: it stays.
+  fs.writeFileSync(path.join(lib, "metadata.db.before-upload-20261221"), "newer backup");
+  const out = runRepair({ library: "main", backups: true, backup_items: items });
   expect(out.status, out.stderr).toBe(0);
-  expect(events(out.stdout)[0].backups_moved).toMatchObject({ count: 1, skipped: 1 });
-  expect(fs.readdirSync(lib).filter(n => n.startsWith("metadata.db.before-")).sort()).toEqual(["metadata.db.before-duplicates-1", "metadata.db.before-duplicates-1.files"]);
+  expect(events(out.stdout)[0].backups_moved).toMatchObject({ count: 1, skipped: 1, changed: 1 });
+  expect(fs.readdirSync(lib).filter(n => n.startsWith("metadata.db.before-")).sort()).toEqual(["metadata.db.before-duplicates-1", "metadata.db.before-duplicates-1.files", "metadata.db.before-upload-20261221"]);
+  expect(runRepair({ library: "main", backups: true }).stderr).toMatch(/backups need listing/);
   expect(fs.existsSync(path.join(backups, "metadata.db.before-upload-20261115"))).toBe(true);
 });
 
@@ -241,4 +247,28 @@ it("doesn't stage a mirror file whose bytes differ from what the check saw, even
   const out = stageHealthFolder(c, config, "Unknown/Lost Book (612)");
   expect(out.staged.map(x => x.file)).not.toContain("Lost Book.epub");
   expect(out.skipped[0]).toEqual({ file: "Lost Book.epub", reason: expect.stringMatching(/copy differs from the file the check saw/) });
+});
+
+it("blocks two records filed differently that would both move to one keeper", async () => {
+  const r = new JobRunner(c, config, commands);
+  await finished(r, r.start("health", "apply", {}, "me@example.com"));
+  // A second broken copy of book 1, in the index only: the conflict check reads the index and data store.
+  c.db.exec("CREATE TEMP TABLE b3 AS SELECT * FROM books WHERE id = 'main:2'; UPDATE b3 SET id = 'main:3', uuid = 'uuid-3'; INSERT INTO books SELECT * FROM b3;");
+  const plan = repairPlan(c, config, { records: [{ book_id: "main:2", keeper: "main:1" }] });
+  plan.records.push({ ...plan.records[0], calibre_id: 3, uuid: "uuid-3", book_id: "main:3" });
+  const pin = c.data.prepare("INSERT INTO citekeys (calibre_uuid, citekey, book_id, title, pinned_at) VALUES (?, ?, ?, 'Broken', 'now')");
+  pin.run("uuid-2", "broken2020", "main:2");
+  // One filed and one not: nothing conflicts.
+  expect(() => assertRecordsRemovable(c, "main", plan)).not.toThrow();
+  pin.run("uuid-3", "other1999", "main:3");
+  expect(() => assertRecordsRemovable(c, "main", plan)).toThrow(/main:2 and main:3 are filed differently .* would both move to main:1/);
+});
+
+it("stages the rest of a lost folder when the Upload page refuses one file", async () => {
+  fs.writeFileSync(path.join(lib, "Unknown", "Lost Book (612)", "Empty.epub"), "");
+  const r = new JobRunner(c, config, commands);
+  await finished(r, r.start("health", "apply", {}, "me@example.com"));
+  const out = stageHealthFolder(c, config, "Unknown/Lost Book (612)");
+  expect(out.skipped).toContainEqual({ file: "Empty.epub", reason: "The uploaded file is empty." });
+  expect(out.staged.map(x => x.file)).toContain("Lost Book.epub");
 });
