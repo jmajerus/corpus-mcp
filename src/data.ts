@@ -443,6 +443,7 @@ export const CHANGE_KINDS = [
   "duplicate_resolution_failed", "duplicate_reviewed", "duplicate_resolved", "metadata_corrected", "categories_edited", "citekey_unpinned",
   "quote_saved", "quote_edited", "quote_deleted", "quote_reanchored", "quote_orphaned",
   "zotero_linked", "cover_set", "page_labels_pinned", "page_labels_applied", "editors_set", "metadata_filled",
+  "backups_moved", "folder_moved_aside", "record_removed",
 ] as const;
 export type ChangeKind = (typeof CHANGE_KINDS)[number];
 export type ChangeSource = "admin-job" | "admin" | "cli" | "calibre" | "review" | "agent" | "zotero";

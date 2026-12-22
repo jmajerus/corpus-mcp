@@ -69,6 +69,7 @@ const KINDS = {
   page_labels_pinned: ["Page numbering pinned", "#", ""], page_labels_applied: ["Page numbering applied", "↻", ""],
   editors_set: ["Editors marked", "✎", ""],
   metadata_corrected: ["Metadata corrected", "✎", ""], metadata_filled: ["Empty fields filled", "+", "good"],
+  backups_moved: ["Backups moved out of the library", "→", ""], folder_moved_aside: ["Folder moved aside", "→", ""], record_removed: ["Broken record removed", "−", "bad"],
 };
 const SOURCES = { "admin-job": "Admin job", admin: "Admin page", cli: "Command line", calibre: "Seen in Calibre", review: "Review", agent: "Agent" };
 const form = document.getElementById("filters");
@@ -107,6 +108,12 @@ function detail(r) {
       return esc(Object.entries(after).map(([k, v]) => k + ": " + (Array.isArray(v) ? v.join("; ") : v)).join(" · "));
     } catch { /* an older or hand-made detail: shown as it is */ }
   }
+  if (r.kind === "folder_moved_aside" || r.kind === "record_removed") {
+    try {
+      const d = JSON.parse(r.detail);
+      return r.kind === "folder_moved_aside" ? "to " + esc(d.to) + " (" + esc(d.kind) + ", " + esc(bytes(d.bytes)) + ")" : "metadata.db backed up to " + esc(d.backup);
+    } catch { /* shown as it is */ }
+  }
   return esc(r.detail);
 }
 function row(r) {
@@ -115,7 +122,7 @@ function row(r) {
   const source = r.job_id ? '<a href="/admin/jobs/' + r.job_id + '">' + esc(SOURCES[r.source] || r.source) + " #" + r.job_id + "</a>" : esc(SOURCES[r.source] || r.source);
   return '<tr><td class="when" title="' + esc(when.toISOString()) + '">' + esc(when.toLocaleDateString()) + "<br>" + esc(when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })) + "</td>" +
     '<td><span class="badge ' + tone + '"><span class="sign" aria-hidden="true">' + esc(sign) + "</span>" + esc(name) + "</span></td>" +
-    '<td class="book">' + (r.book_id ? bookLink(r.book_id, r.title) + '<small><button type="button" class="linkish" data-book="' + esc(r.book_id) + '">' + esc(r.book_id) + "</button> · filter</small>" : "") + "</td>" +
+    '<td class="book">' + (r.book_id ? bookLink(r.book_id, r.title) + '<small><button type="button" class="linkish" data-book="' + esc(r.book_id) + '">' + esc(r.book_id) + "</button> · filter</small>" : '<span class="path">' + esc(r.title || "") + "</span>") + "</td>" +
     "<td>" + detail(r) + "</td><td>" + source + "</td><td>" + esc(r.actor || "") + "</td></tr>";
 }
 

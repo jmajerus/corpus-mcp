@@ -1074,7 +1074,7 @@ Sync, in this order so each stage is useful alone:
 - What a conflict looks like in the admin, and whether it blocks pushes for that
   field only (proposed) or the whole book.
 
-## Library health (proposed and stage 1 built 2026-11-16)
+## Library health (proposed and stage 1 built 2026-11-16; stage 2 built 2026-12-21)
 
 **Why.** On 2026-11-15 Calibre's `metadata.db` and its folder tree were restored from
 a backup after an outage. A duplicate merge then failed on a record whose folder was
@@ -1104,14 +1104,22 @@ are not duplicate records, and the two flows should not share buttons or wording
 
 1. The read-only check and page, and the backup move. Built (PR #46).
 2. Actions, each with a preview and apply, a backup, a recheck just before acting, and a
-   line on the Changes page; nothing deleted outright:
-   - a leftover folder is moved aside to a holding folder beside the library;
-   - a lost book is staged on the Upload page, which checks for duplicates, and added
-     the usual way;
-   - a broken record goes to Calibre's trash, after its saved references are moved to
-     its other copy (as a duplicate merge would) or confirmed as none;
-   - a cover not recorded is recorded;
+   line on the Changes page; nothing deleted outright. Built: the `repair` job
+   (`src/health-repair.ts`, `tools/calibre-health-repair.py`, the forced command's
+   `health-repair-apply`), which runs the check again after each apply.
+   - a folder no record points to is moved aside to `.corpus-holding/<library>` beside
+     the library (leftover and empty folders, and a lost one once its files are dealt
+     with);
+   - a lost book's files are staged on the Upload page, from the corpus mirror, which
+     checks them for duplicates; they are added the usual way;
+   - a broken record (its whole folder missing) leaves metadata.db, after its saved
+     references are moved to the other copy chosen (as a duplicate merge would) or
+     found to be none, and only if Calibre-Web links nothing to it. With no folder,
+     Calibre's `remove_books` has nothing to trash; the metadata.db backup is the way
+     back. A record missing only some files is not removed here;
    - old backups in the library folder are moved to the backup folder.
+   - Not built, by choice: recording a cover Calibre doesn't record. Calibre's own
+     *Check library* fixes those (*Fix marked*), and nothing is gained by repeating it.
 3. Cross-service checks in holdings-mcp: quote-mcp quotes and corpus-mcp anchors whose
    Calibre UUID no longer resolves (its `docs/cross-service-checks.md` lists these as
    not built).

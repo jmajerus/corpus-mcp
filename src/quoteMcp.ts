@@ -113,6 +113,20 @@ function readerAnswer(r: { status: number; body: Record<string, unknown> }) {
 }
 
 /**
+ * How many quotes quote-mcp keeps for a book: under its Calibre UUID and the UUIDs merged into it, which quote-mcp
+ * still lists them under. Fails closed when quote-mcp cannot be asked.
+ */
+export async function bookQuoteCount(base: string, uuid: string, data: DataStore): Promise<number> {
+  const ids = new Set<number>();
+  for (const key of [uuid, ...aliasesOf(data, uuid)]) {
+    const r = await call(base, "GET", `/api/corpus/quotes?book=${encodeURIComponent(key)}`);
+    if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError("Could not ask quote-mcp whether the record has quotes. Try again.");
+    for (const q of r.body.quotes as { id: number }[]) ids.add(q.id);
+  }
+  return ids.size;
+}
+
+/**
  * Before a duplicate is trashed: every quote quote-mcp has checked against it can follow it to the keeper.
  * A quote with no anchor needs nothing here (its book resolves to the keeper through book_aliases). One
  * quote-mcp has an anchor for must have its anchor here too, since that is what gets re-anchored; without

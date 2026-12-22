@@ -134,8 +134,8 @@ function renderActions() {
     convert: "Give every book with no EPUB or PDF a readable copy: an EPUB from MOBI, AZW, AZW3, PRC or KFX, or the PDF inside a print-replica KFX. DRM-encrypted files are listed, not converted.",
     zotero: "Fetch what changed in the Zotero library since the last sync (it also runs on its own timer), and pin the citekeys of matched books.",
   };
-  // The fill job is started from the Metadata page, for the books ticked there.
-  document.getElementById("actions").innerHTML = Object.entries(kinds).filter(([kind]) => kind !== "fill").map(([kind, spec]) => kind === "upload"
+  // The fill job is started from the Metadata page, for the books ticked there; repairs from Library health.
+  document.getElementById("actions").innerHTML = Object.entries(kinds).filter(([kind]) => kind !== "fill" && kind !== "repair").map(([kind, spec]) => kind === "upload"
     ? '<div class="card action"><h3>Upload books to Calibre</h3><p>Check ebook files against the library for duplicates before adding them or attaching a new format, with automatic MOBI/AZW/KFX conversion.</p><a href="/admin/upload">Upload books</a></div>'
     : kind === "intake"
     ? '<div class="card action"><h3>Scan the master ebook directory</h3><p>Find ebook files on the read-only NAS mount that are not already in Calibre, then stage a batch for review. Nothing is added until you apply it on the Upload page.</p><a href="/admin/intake">Review intake</a></div>'

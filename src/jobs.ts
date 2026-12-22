@@ -6,13 +6,14 @@ import { moveAnchors } from "./anchors.js";
 import { JobLogFilter } from "./joblog.js";
 import { type CoverFound, type CoverPlan, attachCoverPayloads, previewLibraryCovers } from "./library-covers.js";
 import { healthSummary, parseHealthOutput, saveHealthReport } from "./health.js";
+import { type RepairPlan, type RepairSelection, applicablePlan, assertRecordsRemovable, repairPlan } from "./health-repair.js";
 import { metadataRepairPlan, type MetadataCorrection, type MetadataValues } from "./metadata-repair.js";
 import { duplicateBatchPlan, duplicateContents, assertDuplicateMovable, moveDuplicateFiling, type DuplicateBatchPlan, type DuplicateGroupSelection } from "./duplicates.js";
 import { markIntakeApplied, scanIntake } from "./intake.js";
 import { setBookEditors } from "./creator-roles.js";
 import { type FillPlan, type FillSelection, fillPlan, runEnrichment } from "./enrichment.js";
 import { attachUploadPayloads, removeAppliedUploads, stagedEditors, uploadBatchPlan, type UploadBatchPlan, type UploadItemPlan, type UploadSelection } from "./upload.js";
-import { assertBookQuotesMovable } from "./quoteMcp.js";
+import { assertBookQuotesMovable, bookQuoteCount } from "./quoteMcp.js";
 import { timed } from "./stalls.js";
 import { moveTagProposal, tagPlan } from "./tagging.js";
 import { type BookRow, type Corpus, getBook, ToolError, tagCleanupPlan } from "./tools.js";
@@ -24,7 +25,7 @@ import { type BookRow, type Corpus, getBook, ToolError, tagCleanupPlan } from ".
  * host as named commands of the sync key's forced command (deploy/corpus-source.sh), never as a shell.
  */
 
-export type JobKind = "refresh" | "backup" | "tags" | "cleanup" | "convert" | "covers" | "zotero" | "metadata" | "duplicates" | "upload" | "intake" | "health" | "enrich" | "fill";
+export type JobKind = "refresh" | "backup" | "tags" | "cleanup" | "convert" | "covers" | "zotero" | "metadata" | "duplicates" | "upload" | "intake" | "health" | "repair" | "enrich" | "fill";
 export type JobMode = "preview" | "apply";
 
 interface JobSpec { title: string; calibre: boolean; previewable: boolean }
@@ -34,6 +35,8 @@ export const JOB_KINDS: Record<JobKind, JobSpec> = {
   intake: { title: "Scan the master ebook directory", calibre: false, previewable: false },
   // Reads the Calibre library on its host; changes nothing, so it needs no preview.
   health: { title: "Check the Calibre library's files", calibre: false, previewable: false },
+  // The preview is worked out here from the latest health report; the apply checks each repair again on the host.
+  repair: { title: "Repair the Calibre library's files (Library health)", calibre: true, previewable: true },
   duplicates: { title: "Resolve reviewed duplicate groups", calibre: true, previewable: true },
   metadata: { title: "Correct title, authors, and year in Calibre", calibre: true, previewable: false },
   // Reads the index and asks the catalogues; writes only findings to data.db (src/enrichment.ts).
@@ -95,9 +98,22 @@ export interface JobItem {
   /** What the apply filled (only the fields it set), or why it left the book alone. */
   metadata_filled?: { before: Record<string, unknown>; after: Record<string, unknown> };
   metadata_fill_skipped?: string;
+  /** A Library health repair the preview lists, with what blocks it (records only). */
+  repair_review?: { action: "backups"; count: number; bytes: number; to: string | null }
+    | { action: "folder"; path: string; kind: string; bytes: number; files: { file: string; bytes: number }[] }
+    | { action: "record"; book_id: string; references: Record<string, number>; keeper: { book_id: string; title: string } | null; blockers: string[] };
+  /** What the repair apply did, or why it left an item alone. */
+  backups_moved?: { count: number; bytes: number; to: string; skipped: number; changed?: number };
+  backups_skipped?: string;
+  folder_moved?: { path: string; to: string; bytes: number; kind: string };
+  folder_skipped?: { path: string; reason: string };
+  record_removed?: { removed_id: number; removed_uuid: string; backup: string };
+  record_skipped?: string;
 }
 
 const MAX_LOG = 256 * 1024;
+/** A record removed with no other copy leaves no alias behind, so quotes under it would be lost: it needs quote-mcp's answer. */
+const QUOTES_OFF = "quote-mcp is turned off here (CORPUS_QUOTE_MCP_URL=off), so whether it has quotes can't be checked. Choose its other copy to move them to.";
 
 /** The processes jobs run; tests replace them. */
 export interface JobCommands {
@@ -202,7 +218,7 @@ export class JobRunner {
   }
 
   /** Starts a job and returns its id at once; the job runs in the background. */
-  start(kind: JobKind, mode: JobMode, opts: { previewOf?: number; also?: string[]; books?: string[]; metadata?: MetadataCorrection; duplicates?: DuplicateGroupSelection[]; upload?: UploadSelection[]; fill?: FillSelection[] } = {}, requestedBy?: string): number {
+  start(kind: JobKind, mode: JobMode, opts: { previewOf?: number; also?: string[]; books?: string[]; metadata?: MetadataCorrection; duplicates?: DuplicateGroupSelection[]; upload?: UploadSelection[]; fill?: FillSelection[]; repair?: RepairSelection } = {}, requestedBy?: string): number {
     if (mode !== "preview" && mode !== "apply") throw new ToolError("Choose preview or apply.");
     const spec = JOB_KINDS[kind];
     if (!spec) throw new ToolError(`Unknown job "${kind}".`);
@@ -242,6 +258,14 @@ export class JobRunner {
         if (!books.length) throw new ToolError("That preview found no covers to set.");
         params = { plan: { library: this.config.shelvesLibrary, books } satisfies CoverPlan };
       }
+      if (kind === "repair") {
+        // The records the preview found no blockers for (quote-mcp's included); backups and folders as listed.
+        const blocked = new Set(preview.items.flatMap(it => it.repair_review?.action === "record" && it.repair_review.blockers.length ? [it.repair_review.book_id] : []));
+        const plan = applicablePlan(preview.params.plan as RepairPlan);
+        plan.records = plan.records.filter(x => !blocked.has(x.book_id));
+        if (!plan.backups && !plan.folders.length && !plan.records.length) throw new ToolError("Everything in that preview has blockers. Resolve them and preview again.");
+        params = { plan };
+      }
       if (kind === "upload") {
         const items = preview.items.flatMap(it => it.upload_review && !it.upload_review.blockers.length && it.upload_review.plan.reviewed ? [it.upload_review.plan] : []);
         if (!items.length) throw new ToolError("Every file in that preview has blockers. Resolve them and preview again.");
@@ -252,6 +276,8 @@ export class JobRunner {
       // Only the plan goes to the source; `contents` is for the preview page.
       params = { plan: duplicateBatchPlan(this.c, this.config.shelvesLibrary, opts.duplicates),
         contents: duplicateContents(this.c, this.config.shelvesLibrary, opts.duplicates.map(s => s.keep)) };
+    } else if (kind === "repair" && mode === "preview") {
+      params = { plan: repairPlan(this.c, this.config, opts.repair ?? {}) };
     } else if (kind === "fill" && mode === "preview") {
       params = { plan: fillPlan(this.c, this.config, opts.fill ?? []) };
     } else if (kind === "upload" && mode === "preview") {
@@ -271,9 +297,11 @@ export class JobRunner {
     if (kind === "intake") {
       this.c.intakePaused = "An intake scan is running. Stage or skip files after it finishes.";
     }
-    if ((kind === "duplicates" || kind === "upload") && mode === "apply") {
+    if ((kind === "duplicates" || kind === "upload" || kind === "repair") && mode === "apply") {
+      // References written meanwhile could be stranded, or moved with a record that is going.
       this.c.writesPaused = kind === "upload"
         ? "Book upload is running. Try again after its refresh finishes."
+        : kind === "repair" ? "A Library health repair is running. Try again after its refresh finishes."
         : "Duplicate resolution is running. Try again after its refresh finishes.";
     }
     void timed("background task", `${kind} ${mode} job ${id}`, () => this.execute(id, kind, mode, params).finally(() => {
@@ -351,19 +379,17 @@ export class JobRunner {
           for (const it of items) {
             if (!it.duplicate_resolved?.trash || !it.uuid) continue;
             const keeper = { uuid: it.uuid, book_id: `${this.config.shelvesLibrary}:${it.calibre_id}`, title: it.title };
-            moveTagProposal(this.c.data, it.duplicate_resolved.removed_uuid, keeper, actor, id);
-            const removedId = `${this.config.shelvesLibrary}:${it.duplicate_resolved.removed_id}`;
-            moveDuplicateFiling(this.c, it.duplicate_resolved.removed_uuid, removedId, keeper, actor, id);
-            // Before the refresh drops the trashed record's pages: its quotes are re-anchored from them.
-            const keeperRow = this.c.db.prepare<[string], BookRow>("SELECT * FROM books WHERE uuid = ?").get(it.uuid);
-            if (keeperRow) {
-              const quotes = moveAnchors(this.c, it.duplicate_resolved.removed_uuid, keeperRow);
-              if (quotes.moved || quotes.orphaned) recordChanges(this.c.data, [{ kind: "quotes_moved", source: "admin-job", job_id: id, book_id: keeper.book_id,
-                calibre_uuid: keeper.uuid, title: keeper.title, actor,
-                detail: `${quotes.moved} re-anchored${quotes.orphaned ? `, ${quotes.orphaned} to find again` : ""} from ${removedId}` }]);
-            }
-            // quote-mcp and anything else that kept the trashed UUID now reaches the keeper.
-            recordAlias(this.c.data, { old_uuid: it.duplicate_resolved.removed_uuid, uuid: it.uuid, old_book_id: removedId, reason: "duplicate_merged", job_id: id });
+            this.moveReferences(it.duplicate_resolved.removed_uuid, `${this.config.shelvesLibrary}:${it.duplicate_resolved.removed_id}`, keeper, actor, id, "duplicate_merged");
+          }
+        }
+        if (kind === "repair") {
+          // A removed record's saved references follow it to the other copy the preview named.
+          const actor = this.c.data.prepare("SELECT requested_by FROM jobs WHERE id = ?").pluck().get(id) as string | null;
+          const planned = new Map((params.plan as RepairPlan).records.map(x => [x.uuid.toLowerCase(), x]));
+          for (const it of items) {
+            const x = it.record_removed ? planned.get(it.record_removed.removed_uuid.toLowerCase()) : undefined;
+            if (!x?.keeper) continue;
+            this.moveReferences(x.uuid, x.book_id, x.keeper, actor, id, "broken_record_removed");
           }
         }
       }
@@ -384,6 +410,24 @@ export class JobRunner {
     }
   }
 
+  /**
+   * A removed record's saved references, moved to the copy that stays: its tag proposal, citekey and Zotero
+   * filing, and its quotes' anchors (re-anchored from its pages, before the refresh drops them). An alias then
+   * sends quote-mcp, and anything else that kept the removed UUID, to the keeper.
+   */
+  private moveReferences(removedUuid: string, removedId: string, keeper: { uuid: string; book_id: string; title: string }, actor: string | null, jobId: number, reason: string): void {
+    moveTagProposal(this.c.data, removedUuid, keeper, actor, jobId);
+    moveDuplicateFiling(this.c, removedUuid, removedId, keeper, actor, jobId);
+    const keeperRow = this.c.db.prepare<[string], BookRow>("SELECT * FROM books WHERE uuid = ?").get(keeper.uuid);
+    if (keeperRow) {
+      const quotes = moveAnchors(this.c, removedUuid, keeperRow);
+      if (quotes.moved || quotes.orphaned) recordChanges(this.c.data, [{ kind: "quotes_moved", source: "admin-job", job_id: jobId, book_id: keeper.book_id,
+        calibre_uuid: keeper.uuid, title: keeper.title, actor,
+        detail: `${quotes.moved} re-anchored${quotes.orphaned ? `, ${quotes.orphaned} to find again` : ""} from ${removedId}` }]);
+    }
+    recordAlias(this.c.data, { old_uuid: removedUuid, uuid: keeper.uuid, old_book_id: removedId, reason, job_id: jobId });
+  }
+
   private recordItems(jobId: number, items: JobItem[]): void {
     const actor = this.c.data.prepare("SELECT requested_by FROM jobs WHERE id = ?").pluck().get(jobId) as string | null;
     const library = this.config.shelvesLibrary;
@@ -402,6 +446,11 @@ export class JobRunner {
       if (item.metadata) changes.push({ ...base, kind: "metadata_corrected", detail: JSON.stringify(item.metadata) });
       if (item.metadata_filled) changes.push({ ...base, kind: "metadata_filled", detail: JSON.stringify(item.metadata_filled) });
       if (item.added_format) changes.push({ ...base, kind: "format_added", detail: `${item.source_format} → ${item.added_format}` });
+      // A folder no record points to, or the backups, belong to no book: the folder's id may be another book's.
+      if (item.backups_moved) changes.push({ ...base, book_id: null, calibre_uuid: null, kind: "backups_moved",
+        detail: `${item.backups_moved.count} moved to ${item.backups_moved.to}${item.backups_moved.skipped ? ` (${item.backups_moved.skipped} already there, left in place)` : ""}${item.backups_moved.changed ? ` (${item.backups_moved.changed} new or changed since the check, left in place)` : ""}` });
+      if (item.folder_moved) changes.push({ ...base, book_id: null, calibre_uuid: null, title: item.folder_moved.path, kind: "folder_moved_aside", detail: JSON.stringify(item.folder_moved) });
+      if (item.record_removed) changes.push({ ...base, kind: "record_removed", detail: JSON.stringify(item.record_removed) });
       if (item.cover_set) changes.push({ ...base, kind: "cover_set", detail: `${item.cover_set.source === "otl" ? "Open Textbook Library" : item.cover_set.source}: ${item.cover_set.label}` });
     }
     recordChanges(this.c.data, changes);
@@ -426,6 +475,27 @@ export class JobRunner {
       if (Array.isArray(item.tags)) out.push({ ...base, field: "tags", value: [...item.tags].sort((a, b) => a.localeCompare(b)) });
     }
     return out;
+  }
+
+  /** Runs the read-only library check on the Calibre-Web host and keeps its report. The report is one long JSON
+   * line: kept out of the job's log, which gets the summary instead. */
+  private async checkHealth(log: (text: string) => void): Promise<void> {
+    let output = "", pending = "";
+    await this.commands.calibre("health", undefined, (text) => {
+      pending += text;
+      const lines = pending.split("\n");
+      pending = lines.pop()!;
+      for (const line of lines) {
+        if (line.startsWith("@@health ")) output += line + "\n";
+        else log(line + "\n");
+      }
+    });
+    if (pending.startsWith("@@health ")) output += pending;
+    else if (pending) log(pending);
+    const report = parseHealthOutput(output);
+    if (!report) throw new Error("The Calibre-Web host sent no health report.");
+    saveHealthReport(this.c.data, this.running, report);
+    log(healthSummary(report) + "\n");
   }
 
   private async perform(kind: JobKind, mode: JobMode, params: Record<string, unknown>, log: (text: string) => void,
@@ -464,25 +534,47 @@ export class JobRunner {
         }
         break;
       }
-      case "health": {
-        // The report is one long JSON line: kept out of the job's log, which gets the summary instead.
-        let output = "", pending = "";
-        await this.commands.calibre("health", undefined, (text) => {
-          pending += text;
-          const lines = pending.split("\n");
-          pending = lines.pop()!;
-          for (const line of lines) {
-            if (line.startsWith("@@health ")) output += line + "\n";
-            else log(line + "\n");
+      case "health":
+        return this.checkHealth(log);
+      case "repair": {
+        const repair = params.plan as RepairPlan;
+        const quotes = this.config.admin?.quoteMcpUrl;
+        if (mode === "preview") {
+          if (repair.backups_found) {
+            log(`@@change ${JSON.stringify({ calibre_id: 0, title: "corpus-mcp backups", repair_review: { action: "backups", ...repair.backups_found } })}\n`);
           }
-        });
-        if (pending.startsWith("@@health ")) output += pending;
-        else if (pending) log(pending);
-        const report = parseHealthOutput(output);
-        if (!report) throw new Error("The Calibre-Web host sent no health report.");
-        saveHealthReport(this.c.data, this.running, report);
-        log(healthSummary(report) + "\n");
-        return;
+          for (const f of repair.folders) {
+            log(`@@change ${JSON.stringify({ calibre_id: f.id, title: f.path.split("/")[1], repair_review: { action: "folder", path: f.path, kind: f.kind, bytes: f.bytes, files: f.files } })}\n`);
+          }
+          for (const x of repair.records) {
+            const blockers = [...x.blockers];
+            // quote-mcp's quotes: they follow the record to its keeper, or, with no keeper, block its removal.
+            if (!blockers.length) {
+              try {
+                if (x.keeper) { if (quotes) await assertBookQuotesMovable(quotes, x.uuid, this.c.data); }
+                else if (!quotes) blockers.push(QUOTES_OFF);
+                else if (await bookQuoteCount(quotes, x.uuid, this.c.data)) blockers.push("It has quotes in quote-mcp. Choose its other copy to move them to.");
+              } catch (error) { blockers.push((error as Error).message); }
+            }
+            log(`@@change ${JSON.stringify({ calibre_id: x.calibre_id, uuid: x.uuid, title: x.title,
+              repair_review: { action: "record", book_id: x.book_id, references: x.references, keeper: x.keeper && { book_id: x.keeper.book_id, title: x.keeper.title }, blockers } })}\n`);
+          }
+          log("The apply checks each item again on the Calibre-Web host first, and leaves alone anything that changed.\n");
+          return;
+        }
+        assertRecordsRemovable(this.c, (params.plan as RepairPlan).library, repair);
+        for (const x of repair.records) {
+          if (x.keeper) { if (quotes) await assertBookQuotesMovable(quotes, x.uuid, this.c.data); }
+          else if (!quotes) throw new ToolError(`${x.book_id}: ${QUOTES_OFF}`);
+          else if (await bookQuoteCount(quotes, x.uuid, this.c.data)) throw new ToolError(`${x.book_id} now has quotes in quote-mcp. Preview again.`);
+        }
+        try { await this.commands.calibre("health-repair-apply", JSON.stringify(repair), log); }
+        catch (error) {
+          applied();
+          try { await this.commands.refresh(log); } catch (refreshError) { log(`Refresh also failed: ${String(refreshError)}\n`); }
+          throw error;
+        }
+        break;
       }
       case "duplicates": {
         const batch = params.plan as DuplicateBatchPlan, removes = batch.groups.flatMap(g => g.remove);
@@ -560,6 +652,11 @@ export class JobRunner {
       // Show the change in the index right away instead of at the next timer run.
       log("\nRefreshing the index…\n");
       await this.commands.refresh(log);
+      if (kind === "repair") {
+        // The page then shows what is left.
+        log("\nChecking the library again…\n");
+        await this.checkHealth(log);
+      }
       if (kind === "metadata") {
         const metadata = params.plan as ReturnType<typeof metadataRepairPlan>;
         const reviewed = metadata.books[0], b = getBook(this.c, `${metadata.library}:${reviewed.calibre_id}`);

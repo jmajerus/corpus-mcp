@@ -14,6 +14,9 @@
 # fields, metadata-fill-apply (calibre-metadata-fill.py).
 #   - "health": calibre-health.py, a read-only comparison of metadata.db, the folders on disk and
 #     Calibre-Web's links (/admin's Library health page)
+#   - "health-repair-apply": calibre-health-repair.py with the page's previewed repairs on stdin: moves
+#     old backups out of the library, moves folders no record points to aside to .corpus-holding/<library>
+#     beside it, and removes records whose folder is missing
 # The write scripts back up metadata.db before every apply, into CORPUS_BACKUP_DIR: a
 # .corpus-backups/<library> folder beside the library (not inside it, where Calibre's own checks
 # report each backup as an invalid book), pruned to the newest 20 or the last 30 days. Installed by tools/deploy.mjs
@@ -205,6 +208,11 @@ EOF
     use_backups
     exec /usr/bin/calibre-debug -e "$TOOLS_DIR/calibre-covers.py" -- "$LIBRARY" --apply
     ;;
+  health-repair-apply)
+    require_unsplit
+    use_backups
+    exec /usr/bin/calibre-debug -e "$TOOLS_DIR/calibre-health-repair.py" -- "$LIBRARY" "$APP_DB" --apply
+    ;;
   metadata-fill-apply)
     require_unsplit
     use_backups
@@ -234,7 +242,7 @@ EOF
     exec bash "$TOOLS_DIR/calibre-convert.sh" --apply "$LIBRARY"
     ;;
   *)
-    echo "corpus-source: only 'library', 'calibre-library', 'catalogue', read-only rsync, 'shelves', and the tags-/convert- commands are allowed, plus metadata-preview, metadata-apply, metadata-fill-apply, duplicates-preview, duplicates-apply, upload-preview, upload-apply, covers-apply and health" >&2
+    echo "corpus-source: only 'library', 'calibre-library', 'catalogue', read-only rsync, 'shelves', and the tags-/convert- commands are allowed, plus metadata-preview, metadata-apply, metadata-fill-apply, duplicates-preview, duplicates-apply, upload-preview, upload-apply, covers-apply, health and health-repair-apply" >&2
     exit 1
     ;;
 esac

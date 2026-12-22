@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -88,7 +89,7 @@ it("finds broken records, classes orphan folders by their files, and lists cover
   expect(r.records_missing).toEqual([{ id: 2, uuid: "uuid-2", title: "Broken", path: "Ann Author/Broken (2)", folder_missing: true, formats_missing: ["PDF"], cover_missing: true }]);
   expect(r.orphans.map((o) => [o.path, o.kind, o.id])).toEqual([
     ["Ann Author/Kept (41)", "leftover", 41], ["Unknown/Cover Only (7)", "empty", 7], ["Unknown/Lost Book (612)", "lost", 612]]);
-  expect(r.orphans[0].files).toEqual([{ file: "Kept - Ann Author.pdf", bytes: pdf.length, matches: [{ id: 1, format: "PDF" }] }]);
+  expect(r.orphans[0].files).toEqual([{ file: "Kept - Ann Author.pdf", bytes: pdf.length, sha256: createHash("sha256").update(pdf).digest("hex"), matches: [{ id: 1, format: "PDF" }] }]);
   expect(r.orphans[0].record).toBeNull();
   expect(r.cover_unflagged).toEqual([{ id: 3, title: "Covered", path: "Bo Writer/Covered (3)" }]);
   expect(r.strays.map((s) => s.path)).toEqual(["Unknown/Book-layout1.indd - Unknown.pdf", "metadata.db.bak_2026-11-11"]);

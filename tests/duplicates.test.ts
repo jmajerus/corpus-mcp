@@ -27,7 +27,7 @@ beforeEach(()=>{
   {id:2,title:"The Same Book",authors:["Ann Author"],pubdate:"2021-01-01",files:{pdf}},
   {id:3,title:"Unrelated",authors:["Other Writer"],files:{pdf:Buffer.from("broken")}},
  ]);
- config=loadConfig({CORPUS_BOOKS_ROOT:root,CORPUS_LIBRARIES:"main",CORPUS_DB:path.join(root,"corpus.db"),CORPUS_DATA_DB:path.join(root,"data.db")});
+ config=loadConfig({CORPUS_BOOKS_ROOT:root,CORPUS_LIBRARIES:"main",CORPUS_DB:path.join(root,"corpus.db"),CORPUS_DATA_DB:path.join(root,"data.db"),CORPUS_QUOTE_MCP_URL:"off"});
  c={db:openDatabase(config.dbPath),data:openDataStore(config.dataDbPath),booksRoot:root,vocabulary:new Vocabulary(JSON.parse(fs.readFileSync(path.join(import.meta.dirname,"vocabulary.json"),"utf8")))};
  scanLibraries(config,c.db);
 });
