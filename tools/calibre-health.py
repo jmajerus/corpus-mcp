@@ -102,8 +102,9 @@ def file_matches(file, by_size):
 
 
 def orphan_book_files(folder, by_size):
-    """An orphan folder's book files (not cover.jpg or metadata.opf), each with the record files it matches."""
-    return [{'file': str(file.relative_to(folder)), 'bytes': file.stat().st_size, 'matches': file_matches(file, by_size)}
+    """An orphan folder's book files (not cover.jpg or metadata.opf), each with its SHA-256 (what a repair or a staging
+    later compares against) and the record files it matches."""
+    return [{'file': str(file.relative_to(folder)), 'bytes': file.stat().st_size, 'sha256': sha256(file), 'matches': file_matches(file, by_size)}
             for file in files_in(folder) if file.name not in NOT_BOOK_FILES]
 
 

@@ -6,7 +6,7 @@ import { moveAnchors } from "./anchors.js";
 import { JobLogFilter } from "./joblog.js";
 import { type CoverFound, type CoverPlan, attachCoverPayloads, previewLibraryCovers } from "./library-covers.js";
 import { healthSummary, parseHealthOutput, saveHealthReport } from "./health.js";
-import { type RepairPlan, type RepairSelection, applicablePlan, repairPlan } from "./health-repair.js";
+import { type RepairPlan, type RepairSelection, applicablePlan, assertRecordsRemovable, repairPlan } from "./health-repair.js";
 import { metadataRepairPlan, type MetadataCorrection, type MetadataValues } from "./metadata-repair.js";
 import { duplicateBatchPlan, duplicateContents, assertDuplicateMovable, moveDuplicateFiling, type DuplicateBatchPlan, type DuplicateGroupSelection } from "./duplicates.js";
 import { markIntakeApplied, scanIntake } from "./intake.js";
@@ -112,6 +112,8 @@ export interface JobItem {
 }
 
 const MAX_LOG = 256 * 1024;
+/** A record removed with no other copy leaves no alias behind, so quotes under it would be lost: it needs quote-mcp's answer. */
+const QUOTES_OFF = "quote-mcp is turned off here (CORPUS_QUOTE_MCP_URL=off), so whether it has quotes can't be checked. Choose its other copy to move them to.";
 
 /** The processes jobs run; tests replace them. */
 export interface JobCommands {
@@ -295,9 +297,11 @@ export class JobRunner {
     if (kind === "intake") {
       this.c.intakePaused = "An intake scan is running. Stage or skip files after it finishes.";
     }
-    if ((kind === "duplicates" || kind === "upload") && mode === "apply") {
+    if ((kind === "duplicates" || kind === "upload" || kind === "repair") && mode === "apply") {
+      // References written meanwhile could be stranded, or moved with a record that is going.
       this.c.writesPaused = kind === "upload"
         ? "Book upload is running. Try again after its refresh finishes."
+        : kind === "repair" ? "A Library health repair is running. Try again after its refresh finishes."
         : "Duplicate resolution is running. Try again after its refresh finishes.";
     }
     void timed("background task", `${kind} ${mode} job ${id}`, () => this.execute(id, kind, mode, params).finally(() => {
@@ -545,10 +549,11 @@ export class JobRunner {
           for (const x of repair.records) {
             const blockers = [...x.blockers];
             // quote-mcp's quotes: they follow the record to its keeper, or, with no keeper, block its removal.
-            if (quotes && !blockers.length) {
+            if (!blockers.length) {
               try {
-                if (x.keeper) await assertBookQuotesMovable(quotes, x.uuid, this.c.data);
-                else if (await bookQuoteCount(quotes, x.uuid)) blockers.push("It has quotes in quote-mcp. Choose its other copy to move them to.");
+                if (x.keeper) { if (quotes) await assertBookQuotesMovable(quotes, x.uuid, this.c.data); }
+                else if (!quotes) blockers.push(QUOTES_OFF);
+                else if (await bookQuoteCount(quotes, x.uuid, this.c.data)) blockers.push("It has quotes in quote-mcp. Choose its other copy to move them to.");
               } catch (error) { blockers.push((error as Error).message); }
             }
             log(`@@change ${JSON.stringify({ calibre_id: x.calibre_id, uuid: x.uuid, title: x.title,
@@ -557,10 +562,11 @@ export class JobRunner {
           log("The apply checks each item again on the Calibre-Web host first, and leaves alone anything that changed.\n");
           return;
         }
+        assertRecordsRemovable(this.c, (params.plan as RepairPlan).library, repair);
         for (const x of repair.records) {
-          if (!quotes) continue;
-          if (x.keeper) await assertBookQuotesMovable(quotes, x.uuid, this.c.data);
-          else if (await bookQuoteCount(quotes, x.uuid)) throw new ToolError(`${x.book_id} now has quotes in quote-mcp. Preview again.`);
+          if (x.keeper) { if (quotes) await assertBookQuotesMovable(quotes, x.uuid, this.c.data); }
+          else if (!quotes) throw new ToolError(`${x.book_id}: ${QUOTES_OFF}`);
+          else if (await bookQuoteCount(quotes, x.uuid, this.c.data)) throw new ToolError(`${x.book_id} now has quotes in quote-mcp. Preview again.`);
         }
         try { await this.commands.calibre("health-repair-apply", JSON.stringify(repair), log); }
         catch (error) {

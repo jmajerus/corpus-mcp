@@ -9,7 +9,8 @@ import type { Corpus } from "./tools.js";
  * what it knows (book ids, saved references, other copies of a broken record).
  */
 
-export interface HealthFile { file: string; bytes: number; matches: { id: number; format: string }[] }
+/** sha256 is absent from reports made before repairs compared file contents. */
+export interface HealthFile { file: string; bytes: number; sha256?: string; matches: { id: number; format: string }[] }
 export interface HealthReport {
   version: number; checked_at: string; library: string; records: number;
   /** Where metadata.db is, when Calibre-Web keeps the library split; `library` is then the book folders. */

@@ -75,7 +75,8 @@ def read_plan(stream, id_suffix):
         if not m or int(m.group(1)) != f.get('id') or f.get('kind') not in ('leftover', 'lost', 'empty'):
             raise RepairPlanError(f'The folder {path!r} is not as the check listed it.')
         files = f.get('files')
-        if not isinstance(files, list) or any(not isinstance(x, dict) or not isinstance(x.get('file'), str) or not isinstance(x.get('bytes'), int) for x in files):
+        if not isinstance(files, list) or any(not isinstance(x, dict) or not isinstance(x.get('file'), str) or not isinstance(x.get('bytes'), int)
+                                              or not re.fullmatch(r'[0-9a-f]{64}', str(x.get('sha256'))) for x in files):
             raise RepairPlanError(f'The folder {path!r} needs its files as the check listed them.')
     for r in records:
         if not isinstance(r, dict) or not isinstance(r.get('calibre_id'), int) or not isinstance(r.get('uuid'), str) or not isinstance(r.get('title'), str):
@@ -95,15 +96,19 @@ def move_backups(library, backup_dir):
     if not backup_dir or backup_dir.resolve() == library:
         event(0, 'corpus-mcp backups', backups_skipped='There is no backup folder beside the library to move them to.')
         return
-    moved, size, skipped = 0, 0, 0
+    # A backup is its metadata.db.before-* file and, if it has one, the .files folder beside it: moved or left together.
+    backups = {}
     for item in sorted(library.glob('metadata.db.before-*')):
-        target = backup_dir / item.name
-        if target.exists() or target.is_symlink():
+        backups.setdefault(item.name.removesuffix('.files'), []).append(item)
+    moved, size, skipped = 0, 0, 0
+    for parts in backups.values():
+        if any((backup_dir / p.name).exists() or (backup_dir / p.name).is_symlink() for p in parts):
             skipped += 1
             continue
-        bytes_ = sum(p.lstat().st_size for p in item.rglob('*') if p.is_file()) if item.is_dir() else item.lstat().st_size
-        move(item, target)
-        moved, size = moved + 1, size + bytes_
+        for item in parts:
+            size += sum(p.lstat().st_size for p in item.rglob('*') if p.is_file()) if item.is_dir() else item.lstat().st_size
+            move(item, backup_dir / item.name)
+        moved += 1
     event(0, 'corpus-mcp backups', backups_moved={'count': moved, 'bytes': size, 'to': str(backup_dir), 'skipped': skipped})
 
 
@@ -126,7 +131,8 @@ def move_folders(health, library, folders, stamp):
             skip('The folder is no longer there.')
             continue
         book_files = health.orphan_book_files(folder, by_size)
-        if sorted((x['file'], x['bytes']) for x in book_files) != sorted((x['file'], x['bytes']) for x in f['files']):
+        # Names, sizes and contents: a file replaced by another of the same size is a change too.
+        if sorted((x['file'], x['bytes'], x['sha256']) for x in book_files) != sorted((x['file'], x['bytes'], x['sha256']) for x in f['files']):
             skip('Its files changed since the check. Check again.')
             continue
         if f['kind'] == 'leftover' and health.orphan_kind(book_files) != 'leftover':

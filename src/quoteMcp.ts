@@ -112,11 +112,18 @@ function readerAnswer(r: { status: number; body: Record<string, unknown> }) {
   throw new QuoteMcpError(`quote-mcp answered ${r.status}${typeof b.error === "string" ? ` (${b.error})` : ""}.`);
 }
 
-/** How many quotes quote-mcp keeps for a book, by its Calibre UUID. Fails closed when quote-mcp cannot be asked. */
-export async function bookQuoteCount(base: string, uuid: string): Promise<number> {
-  const r = await call(base, "GET", `/api/corpus/quotes?book=${encodeURIComponent(uuid)}`);
-  if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError("Could not ask quote-mcp whether the record has quotes. Try again.");
-  return r.body.quotes.length;
+/**
+ * How many quotes quote-mcp keeps for a book: under its Calibre UUID and the UUIDs merged into it, which quote-mcp
+ * still lists them under. Fails closed when quote-mcp cannot be asked.
+ */
+export async function bookQuoteCount(base: string, uuid: string, data: DataStore): Promise<number> {
+  const ids = new Set<number>();
+  for (const key of [uuid, ...aliasesOf(data, uuid)]) {
+    const r = await call(base, "GET", `/api/corpus/quotes?book=${encodeURIComponent(key)}`);
+    if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError("Could not ask quote-mcp whether the record has quotes. Try again.");
+    for (const q of r.body.quotes as { id: number }[]) ids.add(q.id);
+  }
+  return ids.size;
 }
 
 /**

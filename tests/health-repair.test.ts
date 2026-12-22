@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -7,7 +8,7 @@ import { loadConfig, type Config } from "../src/config.js";
 import { openDatabase } from "../src/db.js";
 import { openDataStore, queryChanges } from "../src/data.js";
 import { latestHealthReport } from "../src/health.js";
-import { repairPlan, stageHealthFolder } from "../src/health-repair.js";
+import { assertRecordsRemovable, repairPlan, stageHealthFolder } from "../src/health-repair.js";
 import { scanLibraries } from "../src/indexer.js";
 import { JobRunner } from "../src/jobs.js";
 import type { Corpus } from "../src/tools.js";
@@ -21,6 +22,7 @@ import { makeEpub, makeLibrary, makePdf, tempDir } from "./fixtures.js";
 const check = new URL("../tools/calibre-health.py", import.meta.url).pathname;
 const repair = new URL("../tools/calibre-health-repair.py", import.meta.url).pathname;
 const pdf = makePdf({ pages: [["A synthetic book for the health check"]] });
+const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 const lostEpub = makeEpub("Lost Book", [{ title: "One", paragraphs: ["A book only this folder has."] }]);
 let root: string, lib: string, appDb: string, backups: string, pyRoot: string, c: Corpus, config: Config;
 
@@ -32,7 +34,8 @@ beforeEach(() => {
   ]);
   lib = path.join(root, "main");
   backups = path.join(root, ".corpus-backups", "main");
-  config = loadConfig({ CORPUS_BOOKS_ROOT: root, CORPUS_LIBRARIES: "main", CORPUS_DB: path.join(root, "corpus.db"), CORPUS_DATA_DB: path.join(root, "data.db") });
+  // quote-mcp off: no test may reach the real one on the LAN.
+  config = loadConfig({ CORPUS_BOOKS_ROOT: root, CORPUS_LIBRARIES: "main", CORPUS_DB: path.join(root, "corpus.db"), CORPUS_DATA_DB: path.join(root, "data.db"), CORPUS_QUOTE_MCP_URL: "off" });
   c = { db: openDatabase(config.dbPath), data: openDataStore(config.dataDbPath), booksRoot: root,
     vocabulary: new Vocabulary(JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "vocabulary.json"), "utf8"))) };
   scanLibraries(config, c.db);
@@ -99,7 +102,11 @@ const holding = () => {
 
 it("previews and applies repairs: backups out, folders aside, a broken record removed with its references moved to its copy", async () => {
   c.data.prepare("INSERT INTO citekeys (calibre_uuid, citekey, book_id, title, pinned_at) VALUES ('uuid-2', 'broken2020', 'main:2', 'Broken', 'now')").run();
-  const r = new JobRunner(c, config, commands);
+  let paused: string | undefined;
+  const r = new JobRunner(c, config, { ...commands, calibre: async (command, stdin, log) => {
+    if (command === "health-repair-apply") paused = c.writesPaused;
+    return commands.calibre(command, stdin, log);
+  } });
   expect((await finished(r, r.start("health", "apply", {}, "me@example.com"))).status).toBe("succeeded");
 
   // With no other copy chosen, its pinned citekey blocks the removal.
@@ -118,6 +125,9 @@ it("previews and applies repairs: backups out, folders aside, a broken record re
 
   const apply = await finished(r, r.start("repair", "apply", { previewOf: preview.id }, "me@example.com"));
   expect(apply.status, apply.log).toBe("succeeded");
+  // corpus-mcp took no writes while the host worked: references written then could have been stranded.
+  expect(paused).toMatch(/Library health repair is running/);
+  expect(c.writesPaused).toBeUndefined();
   expect(apply.items.map(it => Object.keys(it).find(k => /_(moved|removed|skipped)$/.test(k)))).toEqual(["backups_moved", "folder_moved", "folder_moved", "folder_moved", "record_removed"]);
   expect(fs.readdirSync(lib).filter(n => n.startsWith("metadata.db.before-"))).toEqual([]);
   expect(fs.readdirSync(backups)).toEqual(expect.arrayContaining(["metadata.db.before-upload-20261115", "metadata.db.before-duplicates-1.files"]));
@@ -146,9 +156,12 @@ it("checks each repair again on the host and leaves alone what changed since the
   app.close();
   const out = runRepair({ library: "main", backups: false,
     folders: [
-      { path: "Ann Author/Kept (41)", id: 41, kind: "leftover", files: [{ file: "Kept - Ann Author.pdf", bytes: pdf.length }] },
+      { path: "Ann Author/Kept (41)", id: 41, kind: "leftover", files: [{ file: "Kept - Ann Author.pdf", bytes: pdf.length, sha256: digest(pdf) }] },
       // Book 1's own folder: a record points to it.
-      { path: "Ann Author/Kept (1)", id: 1, kind: "leftover", files: [{ file: "Kept - Ann Author.pdf", bytes: pdf.length }] },
+      { path: "Ann Author/Kept (1)", id: 1, kind: "leftover", files: [{ file: "Kept - Ann Author.pdf", bytes: pdf.length, sha256: digest(pdf) }] },
+      // Same name and size as the check saw, other bytes.
+      { path: "Unknown/Lost Book (612)", id: 612, kind: "lost", files: [{ file: "Lost Book.epub", bytes: lostEpub.length, sha256: digest("something else") },
+        { file: "Lost Book.kfx", bytes: 28, sha256: digest("only on the Calibre-Web host") }] },
       { path: "Unknown/Gone (9)", id: 9, kind: "empty", files: [] },
     ],
     records: [{ calibre_id: 2, uuid: "uuid-2", title: "Broken" }, { calibre_id: 1, uuid: "uuid-1", title: "Kept" }, { calibre_id: 5, uuid: "uuid-5", title: "Never" }] });
@@ -156,6 +169,7 @@ it("checks each repair again on the host and leaves alone what changed since the
   expect(events(out.stdout)).toEqual([
     expect.objectContaining({ calibre_id: 41, folder_skipped: { path: "Ann Author/Kept (41)", reason: expect.stringMatching(/files changed since the check/) } }),
     expect.objectContaining({ calibre_id: 1, folder_skipped: { path: "Ann Author/Kept (1)", reason: "A record points to this folder now." } }),
+    expect.objectContaining({ calibre_id: 612, folder_skipped: { path: "Unknown/Lost Book (612)", reason: expect.stringMatching(/files changed since the check/) } }),
     expect.objectContaining({ calibre_id: 9, folder_skipped: { path: "Unknown/Gone (9)", reason: "The folder is no longer there." } }),
     expect.objectContaining({ calibre_id: 2, record_skipped: "Calibre-Web still links to it: book_shelf_link (1)." }),
     expect.objectContaining({ calibre_id: 1, record_skipped: "Its folder is back on disk. Check again." }),
@@ -192,4 +206,39 @@ it("stages a lost folder's files from corpus-mcp's copy of the library, leaving 
   ]);
   expect(listStagedUploads(c, config).items.map(f => f.filename)).toEqual(["Lost Book.epub"]);
   expect(() => stageHealthFolder(c, config, "Ann Author/Kept (41)")).toThrow(/Only a lost folder/);
+});
+
+it("moves a backup and its .files folder together, leaving both when either is already in the backup folder", () => {
+  fs.mkdirSync(backups, { recursive: true });
+  fs.writeFileSync(path.join(lib, "metadata.db.before-duplicates-1"), "db");
+  fs.mkdirSync(path.join(backups, "metadata.db.before-duplicates-1.files"));
+  const out = runRepair({ library: "main", backups: true });
+  expect(out.status, out.stderr).toBe(0);
+  expect(events(out.stdout)[0].backups_moved).toMatchObject({ count: 1, skipped: 1 });
+  expect(fs.readdirSync(lib).filter(n => n.startsWith("metadata.db.before-")).sort()).toEqual(["metadata.db.before-duplicates-1", "metadata.db.before-duplicates-1.files"]);
+  expect(fs.existsSync(path.join(backups, "metadata.db.before-upload-20261115"))).toBe(true);
+});
+
+it("blocks removing a record with no other copy unless quote-mcp can say it has no quotes, and checks references again at apply", async () => {
+  const r = new JobRunner(c, config, commands);
+  await finished(r, r.start("health", "apply", {}, "me@example.com"));
+  // This test's config has quote-mcp turned off.
+  expect(config.admin?.quoteMcpUrl).toBeUndefined();
+  const preview = await finished(r, r.start("repair", "preview", { repair: { records: [{ book_id: "main:2" }] } }, "me@example.com"));
+  expect(preview.items[0].repair_review).toMatchObject({ blockers: [expect.stringMatching(/quote-mcp is turned off here/)] });
+  expect(() => r.start("repair", "apply", { previewOf: preview.id })).toThrow(/Everything in that preview has blockers/);
+  const plan = repairPlan(c, config, { records: [{ book_id: "main:2" }] });
+  expect(() => assertRecordsRemovable(c, "main", plan)).not.toThrow();
+  c.data.prepare("INSERT INTO citekeys (calibre_uuid, citekey, book_id, title, pinned_at) VALUES ('uuid-2', 'broken2020', 'main:2', 'Broken', 'now')").run();
+  expect(() => assertRecordsRemovable(c, "main", plan)).toThrow(/saved references since the preview \(citekeys 1\)/);
+});
+
+it("doesn't stage a mirror file whose bytes differ from what the check saw, even at the same size", async () => {
+  const r = new JobRunner(c, config, commands);
+  await finished(r, r.start("health", "apply", {}, "me@example.com"));
+  const file = path.join(lib, "Unknown", "Lost Book (612)", "Lost Book.epub");
+  fs.writeFileSync(file, Buffer.alloc(lostEpub.length, 1));
+  const out = stageHealthFolder(c, config, "Unknown/Lost Book (612)");
+  expect(out.staged.map(x => x.file)).not.toContain("Lost Book.epub");
+  expect(out.skipped[0]).toEqual({ file: "Lost Book.epub", reason: expect.stringMatching(/copy differs from the file the check saw/) });
 });

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Config } from "./config.js";
@@ -26,7 +27,7 @@ export interface RepairSelection {
 export interface RepairPlan {
   library: string;
   backups: boolean;
-  folders: { path: string; id: number; kind: "leftover" | "lost" | "empty"; files: { file: string; bytes: number }[]; bytes: number }[];
+  folders: { path: string; id: number; kind: "leftover" | "lost" | "empty"; files: { file: string; bytes: number; sha256: string }[]; bytes: number }[];
   records: { calibre_id: number; uuid: string; title: string; book_id: string; references: Record<string, number>;
     keeper: { id: number; uuid: string; book_id: string; title: string } | null; blockers: string[] }[];
   /** What the preview shows of the backups: how many, and where they go. */
@@ -57,7 +58,8 @@ export function repairPlan(c: Corpus, config: Config, selection: RepairSelection
   for (const p of folders) {
     const o = orphans.get(p);
     if (!o) throw new ToolError(`The last check did not list the folder "${p}". Check again.`);
-    plan.folders.push({ path: o.path, id: o.id, kind: o.kind, files: o.files.map(f => ({ file: f.file, bytes: f.bytes })), bytes: o.bytes });
+    if (o.files.some(f => !f.sha256)) throw new ToolError("The last check predates file digests, which a repair compares. Check again.");
+    plan.folders.push({ path: o.path, id: o.id, kind: o.kind, files: o.files.map(f => ({ file: f.file, bytes: f.bytes, sha256: f.sha256! })), bytes: o.bytes });
   }
 
   if (records.length) {
@@ -95,6 +97,21 @@ export function repairPlan(c: Corpus, config: Config, selection: RepairSelection
   return plan;
 }
 
+/**
+ * Just before the apply: each record's saved references and keeper checked again, since corpus-mcp kept taking
+ * writes between the preview and now (the apply then pauses them until its refresh is done).
+ */
+export function assertRecordsRemovable(c: Corpus, library: string, plan: RepairPlan): void {
+  for (const x of plan.records) {
+    if (x.keeper) {
+      assertDuplicateMovable(c, library, { keep: { id: x.keeper.id, uuid: x.keeper.uuid }, remove: [{ id: x.calibre_id, uuid: x.uuid }], discard_conflicts: false });
+      continue;
+    }
+    const references = Object.entries(duplicateReferences(c, x.uuid)).filter(([, n]) => n > 0);
+    if (references.length) throw new ToolError(`${x.book_id} has saved references since the preview (${refsText(Object.fromEntries(references))}). Preview again.`);
+  }
+}
+
 /** The repairs an apply sends: a record with blockers stays as it is. */
 export function applicablePlan(plan: RepairPlan): RepairPlan {
   return { ...plan, records: plan.records.filter(x => !x.blockers.length) };
@@ -121,7 +138,10 @@ export function stageHealthFolder(c: Corpus, config: Config, folderPath: string,
     let data: Buffer;
     try { data = fs.readFileSync(file); }
     catch { skipped.push({ file: f.file, reason: "Not in corpus-mcp's copy of the library, which keeps only PDF, EPUB, MOBI and AZW3 files." }); continue; }
-    if (data.length !== f.bytes) { skipped.push({ file: f.file, reason: "corpus-mcp's copy differs from the file the check saw. Refresh, then try again." }); continue; }
+    if (!f.sha256) { skipped.push({ file: f.file, reason: "The last check predates file digests. Check again." }); continue; }
+    if (data.length !== f.bytes || createHash("sha256").update(data).digest("hex") !== f.sha256) {
+      skipped.push({ file: f.file, reason: "corpus-mcp's copy differs from the file the check saw. Refresh, then try again." }); continue;
+    }
     const result = stageUpload(c, config, path.basename(f.file), data, actor);
     staged.push({ file: f.file, id: result.id });
   }

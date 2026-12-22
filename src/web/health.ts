@@ -13,7 +13,8 @@ export const HEALTH_HTML = page({
   script: `
 let canWrite = false, checking = false, report = null;
 // Ticks live here, so a re-render keeps them: folders untick by path, records by book id; keepers by book id.
-const offFolders = new Set(), onRecords = new Set(), keepers = new Map();
+// A lost folder starts unticked (stage its files first), so it is ticked by path instead.
+const offFolders = new Set(), onLost = new Set(), onRecords = new Set(), keepers = new Map();
 const plural = (n, one, many) => num(n) + " " + (n === 1 ? one : (many || one + "s"));
 const refsText = (refs) => Object.entries(refs || {}).map(([k, v]) => k.replace(/_/g, " ") + ": " + v).join(", ");
 const KINDS = {
@@ -28,7 +29,7 @@ function section(id, title, count, intro, rows) {
 function table(head, rows) {
   return '<div class="scroll"><table><thead><tr>' + head.map((h) => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
 }
-const folderOn = (o) => o.kind !== 'lost' && !offFolders.has(o.path);
+const folderOn = (o) => o.kind === 'lost' ? onLost.has(o.path) : !offFolders.has(o.path);
 function repairBar(what, label, note) {
   return '<div class="repair"><button type="button" class="repair-preview" data-what="' + what + '"' + (canWrite ? '' : ' disabled') + '>' + esc(label) + '</button><span class="note">' + esc(note) + '</span></div>';
 }
@@ -39,7 +40,11 @@ async function previewRepair(body) {
 }
 document.getElementById('sections').addEventListener('change', (e) => {
   const t = e.target;
-  if (t.dataset.folder) { if (t.checked) offFolders.delete(t.dataset.folder); else offFolders.add(t.dataset.folder); }
+  if (t.dataset.folder) {
+    const lost = (report.orphans.find((o) => o.path === t.dataset.folder) || {}).kind === 'lost';
+    if (lost) { if (t.checked) onLost.add(t.dataset.folder); else onLost.delete(t.dataset.folder); }
+    else if (t.checked) offFolders.delete(t.dataset.folder); else offFolders.add(t.dataset.folder);
+  }
   if (t.dataset.record) { if (t.checked) onRecords.add(t.dataset.record); else onRecords.delete(t.dataset.record); }
   if (t.dataset.keeper !== undefined) keepers.set(t.dataset.keeper, t.value);
 });
