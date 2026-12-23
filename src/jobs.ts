@@ -224,6 +224,7 @@ export class JobRunner {
     if (!spec) throw new ToolError(`Unknown job "${kind}".`);
     if (mode === "preview" && !spec.previewable) throw new ToolError(`"${kind}" has no preview.`);
     if (this.running !== null) throw new ToolError(`Job ${this.running} is still running.`);
+    if (kind === "intake" && this.c.intakeStaging) throw new ToolError(this.c.intakeStaging);
 
     let params: Record<string, unknown> = {};
     if (kind === "metadata") {

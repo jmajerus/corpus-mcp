@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import Database from "better-sqlite3";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Config } from "../src/config.js";
 import { openDataStore } from "../src/data.js";
 import { openDatabase } from "../src/db.js";
 import { scanLibraries } from "../src/indexer.js";
 import {
   assertIntakeRoot,
+  clearStaging,
   intakeTags,
   listIntake,
   markIntakeApplied,
@@ -20,7 +21,8 @@ import {
   stageIntakeBatch,
 } from "../src/intake.js";
 import { JobRunner, type JobCommands } from "../src/jobs.js";
-import { clearStagedUploads, listStagedUploads, removeStagedUpload, uploadDir } from "../src/upload.js";
+import { stopPdfWorkers, usePdfWorkers } from "../src/pdf-runner.js";
+import { clearStagedUploads, listStagedUploads, removeStagedUpload, stageUpload, stageUploadAsync, uploadDir } from "../src/upload.js";
 import { INTAKE_HTML } from "../src/web/intake.js";
 import { Vocabulary } from "../src/vocabulary.js";
 import { makeEpub, makeLibrary, makePdf, tempDir } from "./fixtures.js";
@@ -135,7 +137,7 @@ it("marks an exact indexed hash present and does not stage it", async () => {
   const fresh = c.data.prepare("SELECT status FROM intake_files WHERE path = ?").get("Fresh Notes.pdf") as { status: string };
   expect(fresh.status).toBe("candidate");
   const before = snapshot(intake);
-  const staged = stageIntakeBatch(c, config, "me@example.com");
+  const staged = await stageIntakeBatch(c, config, "me@example.com");
   expect(staged.staged).toBe(1);
   expect(snapshot(intake)).toEqual(before);
   const again = c.data.prepare("SELECT status FROM intake_files WHERE path = ?").get("Already Here.pdf") as { status: string };
@@ -180,14 +182,14 @@ it("stages only a quota-sized batch, suggests folder tags, and leaves the NAS pa
   const guide = c.data.prepare("SELECT title, status FROM intake_files WHERE path = ?").get("ebooks/Vendor/Guide.epub") as { title: string; status: string };
   expect(guide.status).toBe("candidate");
   expect(guide.title).toBe("Guide to the Batch");
-  const first = stageIntakeBatch(c, config, "me@example.com", { maxFiles: 2, maxBytes: 50 * 1024 * 1024 });
+  const first = await stageIntakeBatch(c, config, "me@example.com", { maxFiles: 2, maxBytes: 50 * 1024 * 1024 });
   expect(first.staged).toBe(2);
   expect(first.remaining).toBeGreaterThan(0);
   expect(snapshot(intake)).toEqual(before);
   const staged = listStagedUploads(c, config);
   expect(staged.items).toHaveLength(2);
   expect(staged.items.every(item => item.draft.tags.length === 1 && item.draft.tags[0] === "Vendor")).toBe(true);
-  expect(() => stageIntakeBatch(c, config, "me@example.com", { maxFiles: 2, maxBytes: 50 * 1024 * 1024 })).toThrow(/staging room/);
+  await expect(stageIntakeBatch(c, config, "me@example.com", { maxFiles: 2, maxBytes: 50 * 1024 * 1024 })).rejects.toThrow(/staging room/);
   // Removing one staged file on the Upload page leaves it on the NAS: the next batch does not stage it again.
   const removedId = staged.items[0].id;
   const removedPath = c.data.prepare("SELECT path FROM intake_files WHERE staged_id = ?").pluck().get(removedId) as string;
@@ -218,7 +220,7 @@ it("records an applied upload and a decision to leave a file on the NAS", async 
   expect(skipIntakeFiles(c, config, ["Skip Me.pdf"]).skipped).toBe(1);
   expect(() => skipIntakeFiles(c, config, ["../outside/secret.pdf"])).toThrow(/intake list/);
   expect((c.data.prepare("SELECT status FROM intake_files WHERE path = ?").pluck().get("Skip Me.pdf"))).toBe("skipped");
-  stageIntakeBatch(c, config, "me@example.com", { maxFiles: 1 });
+  await stageIntakeBatch(c, config, "me@example.com", { maxFiles: 1 });
   const stagedId = c.data.prepare("SELECT staged_id FROM intake_files WHERE path = ?").pluck().get("Add Me.pdf") as string;
   markIntakeApplied(c.data, "main", [{ calibre_id: 9, upload_applied: { id: stagedId } }]);
   const applied = c.data.prepare("SELECT status, book_id FROM intake_files WHERE path = ?").get("Add Me.pdf") as { status: string; book_id: string };
@@ -276,7 +278,7 @@ it("drops the staged upload when the NAS file changes, then records the new byte
   const file = path.join(intake, "Swap.pdf");
   fs.writeFileSync(file, makePdf({ pages: [["Original staged bytes"]] }));
   await scanIntake(c, config, () => {});
-  stageIntakeBatch(c, config, "me@example.com");
+  await stageIntakeBatch(c, config, "me@example.com");
   const stagedId = c.data.prepare("SELECT staged_id FROM intake_files WHERE path = ?").pluck().get("Swap.pdf") as string;
   expect(fs.existsSync(path.join(uploadDir(config), `${stagedId}.json`))).toBe(true);
   const row = c.data.prepare("SELECT sha256, mtime_ms FROM intake_files WHERE path = ?").get("Swap.pdf") as { sha256: string; mtime_ms: number };
@@ -316,7 +318,7 @@ it("says which files are new or changed since the last scan", async () => {
 it("counts staged files in the scan summary", async () => {
   fs.writeFileSync(path.join(intake, "Waiting.pdf"), makePdf({ pages: [["Staged before the rescan"]] }));
   await scanIntake(c, config, () => {});
-  stageIntakeBatch(c, config, "me@example.com");
+  await stageIntakeBatch(c, config, "me@example.com");
   let out = "";
   await scanIntake(c, config, text => { out += text; });
   expect(out).toContain("1 staged on the Upload page");
@@ -418,9 +420,9 @@ it("offers a file again after its Calibre copy is removed, and leaves an applied
   expect(c.data.prepare("SELECT status FROM intake_files WHERE path = ?").pluck().get("Added.pdf")).toBe("applied");
 });
 
-it("refuses to stage or skip while a scan is running", () => {
+it("refuses to stage or skip while a scan is running", async () => {
   c.intakePaused = "An intake scan is running. Stage or skip files after it finishes.";
-  expect(() => stageIntakeBatch(c, config, "me@example.com")).toThrow(/intake scan is running/);
+  await expect(stageIntakeBatch(c, config, "me@example.com")).rejects.toThrow(/intake scan is running/);
   expect(() => skipIntakeFiles(c, config, ["Keep.pdf"])).toThrow(/intake scan is running/);
   c.intakePaused = undefined;
 });
@@ -439,7 +441,7 @@ it("sends a file waiting on its applied pair back to review when staging is clea
   fs.writeFileSync(path.join(intake, "Mystic River.pdf"), makePdf({ pages: [["Mystic River, the PDF"]] }));
   fs.writeFileSync(path.join(intake, "Other Book.pdf"), makePdf({ pages: [["Something else entirely"]] }));
   await scanIntake(c, config, () => {});
-  stageIntakeBatch(c, config, "me@example.com");
+  await stageIntakeBatch(c, config, "me@example.com");
   const items = listStagedUploads(c, config).items;
   const epub = items.find(i => i.filename === "Mystic River.epub")!;
   const pdf = items.find(i => i.filename === "Mystic River.pdf")!;
@@ -459,6 +461,125 @@ it("sends a file waiting on its applied pair back to review when staging is clea
   expect([status("Mystic River.epub"), status("Mystic River.pdf"), status("Other Book.pdf")]).toEqual(["applied", "candidate", "skipped"]);
 
   // The next batch stages it again.
-  expect(stageIntakeBatch(c, config, "me@example.com").staged).toBe(1);
+  expect((await stageIntakeBatch(c, config, "me@example.com")).staged).toBe(1);
   expect(listStagedUploads(c, config).items.map(i => i.filename)).toEqual(["Mystic River.pdf"]);
+});
+
+const incoming = () => path.join(root, "uploads-incoming");
+const statusOf = (name: string) => c.data.prepare("SELECT status FROM intake_files WHERE path = ?").pluck().get(name);
+
+it("stages in a worker thread, refusing a scan, a skip and a second batch meanwhile", async () => {
+  for (const name of ["A.pdf", "B.pdf"]) fs.writeFileSync(path.join(intake, name), makePdf({ pages: [[`Distinct text for ${name}`]] }));
+  await scanIntake(c, config, () => {});
+  usePdfWorkers();
+  try {
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 1);
+    const batch = stageIntakeBatch(c, config, "me@example.com");
+    await expect(stageIntakeBatch(c, config, "me@example.com")).rejects.toThrow(/being staged/);
+    expect(() => skipIntakeFiles(c, config, ["A.pdf"])).toThrow(/being staged/);
+    expect(() => new JobRunner(c, config, {} as JobCommands).start("intake", "apply")).toThrow(/being staged/);
+    expect(() => clearStaging(c, config)).toThrow(/being staged/);
+    // The Upload page can list what is staged so far without disturbing the copy under way.
+    listStagedUploads(c, config);
+    expect(await batch).toMatchObject({ staged: 2, remaining: 0 });
+    clearInterval(timer);
+    // The worker takes far longer than this to start, and the server's thread went on running.
+    expect(ticks).toBeGreaterThan(5);
+  } finally { stopPdfWorkers(); }
+  expect(c.intakeStaging).toBeUndefined();
+  expect(fs.readdirSync(incoming())).toEqual([]);
+  const { items } = listStagedUploads(c, config);
+  expect(items.map(i => i.filename)).toEqual(["A.pdf", "B.pdf"]);
+  for (const item of items) {
+    const bytes = fs.readFileSync(path.join(uploadDir(config), `${item.id}.pdf`));
+    expect(bytes.equals(fs.readFileSync(path.join(intake, item.filename)))).toBe(true);
+  }
+});
+
+it("reads a browser upload in the worker just as it does in place", async () => {
+  const pdf = makePdf({ pages: [["A Formal Title"], ["Copyright 2020 by Kelly Oliver"]] });
+  const { id: a, staged_at: _a, ...here } = stageUpload(c, config, "A Formal Title.pdf", pdf, "me@example.com");
+  removeStagedUpload(config, a);
+  usePdfWorkers();
+  try {
+    const { id: b, staged_at: _b, ...there } = await stageUploadAsync(c, config, "A Formal Title.pdf", pdf, "me@example.com");
+    expect(there).toEqual(here);
+    expect(fs.readFileSync(path.join(uploadDir(config), `${b}.pdf`)).equals(pdf)).toBe(true);
+    // The same bytes again keep the one staged file.
+    expect((await stageUploadAsync(c, config, "Again.pdf", pdf)).id).toBe(b);
+  } finally { stopPdfWorkers(); }
+  expect(fs.readdirSync(incoming())).toEqual([]);
+  await expect(stageUploadAsync(c, config, "Empty.pdf", Buffer.alloc(0))).rejects.toThrow(/empty/);
+});
+
+it("stops at a file that can't be read and keeps it ready, but notes one that changed or went", async () => {
+  for (const name of ["A.pdf", "B.pdf", "C.pdf", "D.pdf", "E.pdf"]) fs.writeFileSync(path.join(intake, name), makePdf({ pages: [[`Distinct text for ${name}`]] }));
+  await scanIntake(c, config, () => {});
+  fs.rmSync(path.join(intake, "A.pdf"));
+  // Other bytes under the same size and time: only the hash tells.
+  const b = path.join(intake, "B.pdf"), was = fs.statSync(b), bytes = fs.readFileSync(b);
+  bytes[bytes.length - 1] ^= 1;
+  fs.writeFileSync(b, bytes);
+  fs.utimesSync(b, was.atime, was.mtime);
+  c.data.prepare("UPDATE intake_files SET mtime_ms = ? WHERE path = 'B.pdf'").run(Math.round(fs.statSync(b).mtimeMs));
+  fs.chmodSync(path.join(intake, "D.pdf"), 0o000);
+  const out = await stageIntakeBatch(c, config, "me@example.com");
+  expect(out).toMatchObject({ staged: 1, remaining: 2 });
+  expect(out.stopped).toMatch(/^D\.pdf could not be read/);
+  expect(["A.pdf", "B.pdf", "C.pdf", "D.pdf", "E.pdf"].map(statusOf)).toEqual(["problem", "problem", "staged", "candidate", "candidate"]);
+  expect(fs.readdirSync(incoming())).toEqual([]);
+  // With nothing staged before it, the batch fails with the reason; leaving the file out lets the rest through.
+  await expect(stageIntakeBatch(c, config, "me@example.com")).rejects.toThrow(/D\.pdf could not be read/);
+  skipIntakeFiles(c, config, ["D.pdf"]);
+  expect(await stageIntakeBatch(c, config, "me@example.com")).toMatchObject({ staged: 1, remaining: 0 });
+});
+
+it("clears a copy left behind by a server that stopped, not one under way", async () => {
+  fs.mkdirSync(incoming());
+  for (const name of ["old", "new"]) fs.writeFileSync(path.join(incoming(), name), "partial");
+  const hoursAgo = new Date(Date.now() - 2 * 3600_000);
+  fs.utimesSync(path.join(incoming(), "old"), hoursAgo, hoursAgo);
+  await stageUploadAsync(c, config, "A.pdf", makePdf({ pages: [["Words"]] }));
+  expect(fs.readdirSync(incoming())).toEqual(["new"]);
+});
+
+/** Runs `then` once the batch has looked up the named intake file, before it reads it. */
+function whenReached(name: string, then: () => void) {
+  const real = fs.promises.realpath.bind(fs.promises);
+  return vi.spyOn(fs.promises, "realpath").mockImplementation((async (file: string) => {
+    const found = await real(file);
+    if (path.basename(file) === name) then();
+    return found;
+  }) as typeof fs.promises.realpath);
+}
+
+it("never links a file to a staged copy that was removed during the batch", async () => {
+  const twice = makePdf({ pages: [["The same bytes under two names"]] });
+  fs.writeFileSync(path.join(intake, "A.pdf"), twice);
+  fs.writeFileSync(path.join(intake, "B.pdf"), makePdf({ pages: [["Another file between them"]] }));
+  fs.writeFileSync(path.join(intake, "C.pdf"), twice);
+  await scanIntake(c, config, () => {});
+  let removed = "";
+  const spy = whenReached("B.pdf", () => {
+    removed = c.data.prepare("SELECT staged_id FROM intake_files WHERE path = 'A.pdf'").pluck().get() as string;
+    removeStagedUpload(config, removed);
+    skipIntakeStaging(c.data, removed);
+  });
+  try { expect(await stageIntakeBatch(c, config, "me@example.com")).toMatchObject({ staged: 3, linked: 0 }); } finally { spy.mockRestore(); }
+  const id = c.data.prepare("SELECT staged_id FROM intake_files WHERE path = 'C.pdf'").pluck().get();
+  expect(removed).not.toBe("");
+  expect(id).not.toBe(removed);
+  expect(listStagedUploads(c, config).items.map(i => i.id)).toContain(id);
+  expect(statusOf("A.pdf")).toBe("skipped");
+});
+
+it("notes a file that goes just before it is read, and stages the rest", async () => {
+  for (const name of ["A.pdf", "B.pdf"]) fs.writeFileSync(path.join(intake, name), makePdf({ pages: [[`Distinct text for ${name}`]] }));
+  await scanIntake(c, config, () => {});
+  const spy = whenReached("A.pdf", () => fs.rmSync(path.join(intake, "A.pdf")));
+  let out: Awaited<ReturnType<typeof stageIntakeBatch>>;
+  try { out = await stageIntakeBatch(c, config, "me@example.com"); } finally { spy.mockRestore(); }
+  expect(out).toEqual({ staged: 1, linked: 0, remaining: 0 });
+  expect([statusOf("A.pdf"), statusOf("B.pdf")]).toEqual(["problem", "staged"]);
 });
