@@ -1,5 +1,6 @@
 import { PdfRunner as SharedRunner, type WorkerModule } from "@jmajerus/pdf-text";
 import type { PdfTask } from "./pdf-tasks.js";
+import type { ReadUploadTask } from "./upload-file.js";
 
 export { PdfTimeout } from "@jmajerus/pdf-text";
 
@@ -17,17 +18,20 @@ export class PdfRunner extends SharedRunner<PdfTask> {
 }
 
 /** How the server runs MuPDF: in workers (the HTTP server), or inline on the caller's thread (CLI, tests). */
-let runners: { profile: PdfRunner; render: PdfRunner } | null = null;
+interface Runners { profile: PdfRunner; render: PdfRunner; upload: SharedRunner<ReadUploadTask> }
+let runners: Runners | null = null;
 
 /**
  * Switches MuPDF work to worker threads: one for content profiles, which run in the background and may take
- * a while, and one for page renders, which a person waits for. Called by the HTTP server at startup.
+ * a while, one for page renders, which a person waits for, and one for files being staged, which also reads
+ * them from the NAS. Called by the HTTP server at startup.
  */
-export function usePdfWorkers(options: { profileTimeoutMs?: number; renderTimeoutMs?: number } = {}): void {
-  runners ??= { profile: new PdfRunner(options.profileTimeoutMs ?? 120_000), render: new PdfRunner(options.renderTimeoutMs ?? 30_000) };
+export function usePdfWorkers(options: { profileTimeoutMs?: number; renderTimeoutMs?: number; uploadTimeoutMs?: number } = {}): void {
+  runners ??= { profile: new PdfRunner(options.profileTimeoutMs ?? 120_000), render: new PdfRunner(options.renderTimeoutMs ?? 30_000),
+    upload: new SharedRunner<ReadUploadTask>(workerModule("upload-worker"), options.uploadTimeoutMs ?? 300_000) };
 }
 
-export function pdfWorkers(): { profile: PdfRunner; render: PdfRunner } | null {
+export function pdfWorkers(): Runners | null {
   return runners;
 }
 
@@ -35,5 +39,6 @@ export function pdfWorkers(): { profile: PdfRunner; render: PdfRunner } | null {
 export function stopPdfWorkers(): void {
   runners?.profile.close();
   runners?.render.close();
+  runners?.upload.close();
   runners = null;
 }

@@ -15,9 +15,8 @@ import {
   extractUploadMetadata,
   removeStagedUpload,
   sniffUpload,
-  stageUpload,
+  stageFile,
   stagedUploadState,
-  updateStagedUpload,
 } from "./upload.js";
 
 export const INTAKE_STATUSES = ["present", "candidate", "staged", "applied", "skipped", "problem", "too_large", "absent"] as const;
@@ -202,7 +201,8 @@ const INTAKE_PAUSE = "An intake scan is running. Stage or skip files after it fi
 const ROOT_KEY = "intake_root";
 
 function assertIntakeIdle(c: Corpus): void {
-  if (c.intakePaused) throw new ToolError(c.intakePaused);
+  const busy = c.intakePaused ?? c.intakeStaging;
+  if (busy) throw new ToolError(busy);
 }
 
 /**
@@ -540,22 +540,41 @@ function safeRelative(rel: string): string {
   return parts.join("/");
 }
 
-function resolveIntakeFile(root: string, rel: string): { full: string; real: string } {
+/** The real path of a file in the intake directory. Asynchronous, since the directory is a network share. */
+async function resolveIntakeFile(root: string, rel: string): Promise<string> {
   const safe = safeRelative(rel);
   const full = path.resolve(root, ...safe.split("/"));
   const back = path.relative(root, full);
   if (!back || back.startsWith("..") || path.isAbsolute(back)) throw new ToolError("Choose a file from the intake list.");
   let real: string;
-  try { real = fs.realpathSync(full); } catch { throw new ToolError(`${safe} is no longer in the intake directory.`); }
+  try { real = await fs.promises.realpath(full); } catch (error) {
+    // Any other failure is the share's, not the file's.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    throw new ToolError(`${safe} is no longer in the intake directory.`);
+  }
   if (!inside(root, real)) throw new ToolError(`${safe} is outside the intake directory.`);
-  return { full, real };
+  return real;
 }
 
 export interface StageIntakeOptions { maxFiles?: number; maxBytes?: number }
 
-/** Copy the next ready files into upload staging, stopping at the staging quota. Does not modify the NAS copy. */
-export function stageIntakeBatch(c: Corpus, config: Config, actor?: string, limits: StageIntakeOptions = {}) {
+/**
+ * Copy the next ready files into upload staging, stopping at the staging quota. Does not modify the NAS copy.
+ * The files are read and copied in a worker thread, one at a time, so the server keeps answering; a scan, a
+ * skip or a second batch is refused until this one ends. A file that can't be read ends the batch (`stopped`
+ * says why) and stays on the ready list: the share may be down, which is no fault of the file's.
+ */
+export async function stageIntakeBatch(c: Corpus, config: Config, actor?: string, limits: StageIntakeOptions = {}) {
   assertIntakeIdle(c);
+  c.intakeStaging = "Files are being staged from the intake directory. Try again when that finishes.";
+  try {
+    return await stageBatch(c, config, actor, limits);
+  } finally {
+    c.intakeStaging = undefined;
+  }
+}
+
+async function stageBatch(c: Corpus, config: Config, actor: string | undefined, limits: StageIntakeOptions) {
   const root = adoptIntakeRoot(c, config).root;
   reconcileStaged(c, config);
   const maxFiles = limits.maxFiles ?? MAX_STAGED_FILES;
@@ -573,6 +592,7 @@ export function stageIntakeBatch(c: Corpus, config: Config, actor?: string, limi
   const now = () => new Date().toISOString();
   let staged = 0;
   let linked = 0;
+  let stopped: string | undefined;
   for (const row of rows) {
     if (row.sha256 && state.hashes.has(row.sha256)) {
       mark.run(state.hashes.get(row.sha256), now(), row.path);
@@ -580,41 +600,40 @@ export function stageIntakeBatch(c: Corpus, config: Config, actor?: string, limi
       continue;
     }
     if (roomFiles <= 0 || row.size > roomBytes) continue;
-    let real: string;
     try {
-      real = resolveIntakeFile(root, row.path).real;
+      const real = await resolveIntakeFile(root, row.path).catch((error: Error) => {
+        if (!(error instanceof ToolError)) throw error;
+        note.run(error.message, now(), row.path);
+        return null;
+      });
+      if (!real) continue;
+      const st = await fs.promises.stat(real);
+      const record = st.size === row.size && Math.round(st.mtimeMs) === row.mtime_ms && row.sha256
+        ? await stageFile(c, config, real, row.sha256, actor, { filename: path.posix.basename(row.path), sourceDir: path.dirname(real), tags: intakeTags(row.path) })
+        : null;
+      if (!record) {
+        note.run("Changed since the last scan. Scan again before staging it.", now(), row.path);
+        continue;
+      }
+      mark.run(record.id, now(), row.path);
+      state.hashes.set(record.sha256, record.id);
+      roomFiles--;
+      roomBytes -= record.size;
+      staged++;
     } catch (error) {
-      note.run((error as Error).message, now(), row.path);
-      continue;
+      stopped = error instanceof ToolError ? error.message
+        : `${row.path} could not be read (${(error as Error).message}), so staging stopped there. If the NAS is working, leave that file on the NAS and stage the rest.`;
+      break;
     }
-    const st = fs.statSync(real);
-    if (st.size !== row.size || Math.round(st.mtimeMs) !== row.mtime_ms) {
-      note.run("Changed since the last scan. Scan again before staging it.", now(), row.path);
-      continue;
-    }
-    const data = fs.readFileSync(real);
-    const hashed = createHash("sha256").update(data).digest("hex");
-    if (hashed !== row.sha256) {
-      note.run("Changed since the last scan. Scan again before staging it.", now(), row.path);
-      continue;
-    }
-    const evaluated = stageUpload(c, config, path.posix.basename(row.path), data, actor, { sourceDir: path.dirname(real) });
-    const tags = intakeTags(row.path);
-    if (tags.length && !evaluated.draft.tags.length) updateStagedUpload(c, config, evaluated.id, { tags });
-    mark.run(evaluated.id, now(), row.path);
-    state.ids.add(evaluated.id);
-    state.hashes.set(evaluated.sha256, evaluated.id);
-    roomFiles--;
-    roomBytes -= data.length;
-    staged++;
   }
+  if (stopped && !staged && !linked) throw new ToolError(stopped);
   const remaining = c.data.prepare("SELECT COUNT(*) FROM intake_files WHERE status = 'candidate'").pluck().get() as number;
   if (!staged && !linked && rows.length) {
     throw new ToolError(previewRoom < storageRoom
       ? "None of the ready files fit in this preview. Preview and apply the files already staged (250 MB at a time), then stage the next batch."
       : "None of the ready files fit in the remaining staging room. Apply or clear staged files on the Upload page first.");
   }
-  return { staged, linked, remaining };
+  return { staged, linked, remaining, ...(stopped ? { stopped } : {}) };
 }
 
 /** Remember that these files should stay on the NAS. Does not delete them. */

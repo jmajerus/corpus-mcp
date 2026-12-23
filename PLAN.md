@@ -1410,9 +1410,11 @@ attach the results. It runs in a worker thread in corpus-mcp's own container, no
 a separate server: that would need its own NAS mount and deployment, and a second
 copy of the reading and matching rules.
 
-1. **Staging off the main thread.** The copy from the NAS becomes a stream that
-   hashes as it goes, and metadata reading moves to a worker. This is worth doing
-   without the rest, and the rest doesn't fix the freezes without it.
+1. **Staging off the main thread.** Built 2026-12-23 for intake batches and browser
+   uploads: `src/upload-worker.ts` reads, hashes and copies each file into
+   `uploads-incoming/`, and the server renames it into staging and records it. Still
+   on the main thread: staging an open book or a Library health folder, and the
+   scan's own walk and header reads.
 2. **Page samples.** For each candidate, the text of the pages that
    `extractUploadMetadata` reads (a PDF's first 20 and last 2), its embedded
    metadata, and the version of the extraction. Keyed by SHA-256, so a moved or

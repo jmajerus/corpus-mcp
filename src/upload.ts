@@ -12,8 +12,10 @@ import { type IsbnRecord, MISS_RETRY_MS } from "./isbn-lookup.js";
 import { COLLECTORS, catalogueEvidence } from "./collectors.js";
 import { personName, squash } from "./titlepage.js";
 import { type Corpus, ToolError } from "./tools.js";
+import { pdfWorkers } from "./pdf-runner.js";
 import {
-  type ExtractedUploadMetadata, UPLOAD_EXTENSIONS, UPLOAD_METADATA_SCAN, type UploadExtension, cleanAuthorList, extractUploadMetadata, sniffUpload,
+  type ExtractedUploadMetadata, type ReadUploadResult, type ReadUploadTask, UPLOAD_EXTENSIONS, UPLOAD_METADATA_SCAN, type UploadExtension,
+  type UploadFileRead, cleanAuthorList, extractUploadMetadata, readUploadData, readUploadFile,
 } from "./upload-file.js";
 
 export {
@@ -434,20 +436,32 @@ export function stagedCoverFile(config: Config, id: string): { file: string; typ
   return { file: path.join(uploadDir(config), rec.cover.file), type: rec.cover.file.endsWith(".png") ? "image/png" : "image/jpeg" };
 }
 
-export function stageUpload(c: Corpus, config: Config, filename: string, data: Buffer, actor?: string, opts: {
+interface StageOptions {
   sourceDir?: string;
   source?: StagedSource;
   /** What its source says it is, better known than what the file says of itself. */
   draft?: { title: string; authors: string[]; year: number | null };
   /** Its source's ISBN, when the file has none. */
   isbn?: string;
-} = {}) {
+  /** Suggested tags, for a draft that has none. */
+  tags?: string[];
+}
+/** `filename` is the name to stage it under, which for a symlink isn't its target's. */
+type StageFileOptions = StageOptions & { filename: string };
+
+function assertUploadSize(bytes: number): void {
+  if (!bytes) throw new ToolError("The uploaded file is empty.");
+  if (bytes > MAX_UPLOAD_BYTES) throw new ToolError("The uploaded file exceeds the 250 MB limit.");
+}
+
+/** Records a file that has been read as staged. `place` puts its bytes at the path given. Nothing here waits. */
+function recordStaged(config: Config, filename: string, file: { sha256: string; size: number } & UploadFileRead, place: (binPath: string) => void,
+  actor?: string, opts: StageOptions = {}): StagedUploadRecord {
   const { cleanName, ext, format } = parseUploadExtension(filename);
-  if (!data.length) throw new ToolError("The uploaded file is empty.");
-  if (data.length > MAX_UPLOAD_BYTES) throw new ToolError("The uploaded file exceeds the 250 MB limit.");
+  assertUploadSize(file.size);
+  const { sha256, size, sniff, extracted } = file;
   const dir = uploadDir(config);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const sha256 = createHash("sha256").update(data).digest("hex");
   const allStaged = readStagedRecords(dir);
   const existing = allStaged.find(r => r.sha256 === sha256);
   const others = allStaged.filter(r => r.id !== existing?.id);
@@ -455,7 +469,7 @@ export function stageUpload(c: Corpus, config: Config, filename: string, data: B
     throw new ToolError(`At most ${MAX_STAGED_FILES} files may be staged at once. Apply or clear staged files first.`);
   }
   const otherBytes = others.reduce((sum, r) => sum + r.size, 0);
-  if (otherBytes + data.length > MAX_STAGED_TOTAL_BYTES) {
+  if (otherBytes + size > MAX_STAGED_TOTAL_BYTES) {
     throw new ToolError("Staged uploads exceed the 500 MB staging storage limit. Apply or clear staged files first.");
   }
   const id = existing?.id ?? `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
@@ -463,14 +477,18 @@ export function stageUpload(c: Corpus, config: Config, filename: string, data: B
   if (existing && existing.ext !== ext) {
     fs.rmSync(path.join(dir, `${id}.${existing.ext}`), { force: true });
   }
-  if (!existing || existing.ext !== ext || !fs.existsSync(binPath)) {
-    fs.writeFileSync(binPath, data, { mode: 0o600 });
-  }
+  if (!existing || existing.ext !== ext || !fs.existsSync(binPath)) place(binPath);
 
-  const sniff = sniffUpload(data, ext);
-  const extracted = extractUploadMetadata(data, ext, cleanName, sniff.problem);
   if (opts.isbn && !extracted.identifiers.isbn) extracted.identifiers.isbn = opts.isbn;
   const source = opts.source ?? existing?.source;
+  const draft: StagedUploadDraft = existing?.draft ?? {
+    title: opts.draft?.title || extracted.title,
+    authors: opts.draft?.authors.length ? cleanAuthorList(opts.draft.authors) : extracted.authors,
+    ...(!opts.draft?.authors.length && extracted.editors?.length ? { editors: extracted.editors } : {}),
+    year: opts.draft?.year ?? extracted.year,
+    tags: [],
+  };
+  if (!draft.tags.length && opts.tags) draft.tags = opts.tags;
   const record: StagedUploadRecord = {
     id,
     filename: cleanName,
@@ -479,7 +497,7 @@ export function stageUpload(c: Corpus, config: Config, filename: string, data: B
     target_formats: sniff.target_formats,
     primary_format: sniff.primary_format,
     converts_to: sniff.converts_to,
-    size: data.length,
+    size,
     sha256,
     staged_at: existing?.staged_at ?? new Date().toISOString(),
     seq: existing?.seq ?? Math.max(0, ...allStaged.map(r => r.seq ?? 0)) + 1,
@@ -490,16 +508,77 @@ export function stageUpload(c: Corpus, config: Config, filename: string, data: B
     ...(source ? { source } : {}),
     extracted,
     ...(existing?.isbn_lookup ? { isbn_lookup: existing.isbn_lookup } : {}),
-    draft: existing?.draft ?? {
-      title: opts.draft?.title || extracted.title,
-      authors: opts.draft?.authors.length ? cleanAuthorList(opts.draft.authors) : extracted.authors,
-      ...(!opts.draft?.authors.length && extracted.editors?.length ? { editors: extracted.editors } : {}),
-      year: opts.draft?.year ?? extracted.year,
-      tags: [],
-    },
+    draft,
   };
   saveStagedRecord(dir, record);
-  return evaluateStagedUpload(c, config, record, candidateBooks(c), readStagedRecords(dir));
+  return record;
+}
+
+/** Stages a file held in memory, reading it on the caller's thread. */
+export function stageUpload(c: Corpus, config: Config, filename: string, data: Buffer, actor?: string, opts: StageOptions = {}) {
+  const { cleanName, ext } = parseUploadExtension(filename);
+  assertUploadSize(data.length);
+  const file = { sha256: createHash("sha256").update(data).digest("hex"), size: data.length, ...readUploadData(data, ext, cleanName) };
+  const record = recordStaged(config, filename, file, binPath => fs.writeFileSync(binPath, data, { mode: 0o600 }), actor, opts);
+  return evaluateStagedUpload(c, config, record, candidateBooks(c), readStagedRecords(uploadDir(config)));
+}
+
+/** A copy left behind by a server that stopped is removed after this long. */
+const INCOMING_TTL_MS = 3600_000;
+
+/**
+ * Where a file is copied before it is staged. Beside the staging directory, not in it: readStagedRecords
+ * removes any file there without a record. On the same disk, so the finished copy is renamed into place.
+ */
+async function incomingFile(config: Config): Promise<string> {
+  const dir = path.join(path.dirname(config.dataDbPath), "uploads-incoming");
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  for (const name of await fs.promises.readdir(dir)) {
+    const file = path.join(dir, name);
+    const st = await fs.promises.stat(file).catch(() => null);
+    if (st && Date.now() - st.mtimeMs > INCOMING_TTL_MS) await fs.promises.rm(file, { force: true });
+  }
+  return path.join(dir, `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`);
+}
+
+const readUpload = async (task: ReadUploadTask): Promise<ReadUploadResult> =>
+  await (pdfWorkers()?.upload.run<ReadUploadResult>(task) ?? readUploadFile(task));
+
+/** stageUpload for the server: the file is written and read off the main thread. */
+export async function stageUploadAsync(c: Corpus, config: Config, filename: string, data: Buffer, actor?: string, opts: StageOptions = {}) {
+  const { cleanName, ext } = parseUploadExtension(filename);
+  assertUploadSize(data.length);
+  const incoming = await incomingFile(config);
+  try {
+    await fs.promises.writeFile(incoming, data, { mode: 0o600 });
+    const { read, ...file } = await readUpload({ source: incoming, filename: cleanName, ext });
+    const record = recordStaged(config, filename, { ...file, ...read! }, binPath => fs.renameSync(incoming, binPath), actor, opts);
+    return evaluateStagedUpload(c, config, record, candidateBooks(c), readStagedRecords(uploadDir(config)));
+  } finally {
+    // Not awaited work: the caller notes the staged file before anything else can remove it.
+    fs.rmSync(incoming, { force: true });
+  }
+}
+
+/**
+ * Copies a file on disk into staging, off the main thread. Null when its bytes aren't the ones expected.
+ * The cover and ISBN lookups start at once; matches against the library are left to the Upload page, which
+ * works them out for every staged file.
+ */
+export async function stageFile(c: Corpus, config: Config, source: string, sha256: string, actor: string | undefined, opts: StageFileOptions): Promise<StagedUploadRecord | null> {
+  const { cleanName, ext } = parseUploadExtension(opts.filename);
+  const incoming = await incomingFile(config);
+  try {
+    const { read, ...file } = await readUpload({ source, filename: cleanName, ext, copyTo: incoming, sha256 });
+    if (!read) return null;
+    const record = recordStaged(config, cleanName, { ...file, ...read }, binPath => fs.renameSync(incoming, binPath), actor, opts);
+    stagedCover(config, record);
+    stagedIsbnLookup(c, config, record);
+    return record;
+  } finally {
+    // Not awaited work: the caller notes the staged file before anything else can remove it.
+    fs.rmSync(incoming, { force: true });
+  }
 }
 
 export function updateStagedUpload(c: Corpus, config: Config, id: string, patch: {

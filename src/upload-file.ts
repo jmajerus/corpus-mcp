@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
 import { strFromU8, unzipSync } from "fflate";
 import { XMLParser } from "fast-xml-parser";
 import * as mupdf from "mupdf";
@@ -524,4 +526,35 @@ export function extractUploadMetadata(data: Buffer, ext: UploadExtension, filena
   }
 
   return out;
+}
+
+/** A file to read for staging. With `copyTo`, its bytes are also written there, unless they aren't the ones expected. */
+export interface ReadUploadTask {
+  source: string;
+  /** The name its title and authors are guessed from when nothing better is found. */
+  filename: string;
+  ext: UploadExtension;
+  copyTo?: string;
+  /** The SHA-256 the file must have. One that differs is neither copied nor read: `read` is null. */
+  sha256?: string;
+}
+
+export interface UploadFileRead { sniff: ReturnType<typeof sniffUpload>; extracted: ExtractedUploadMetadata }
+export interface ReadUploadResult { sha256: string; size: number; read: UploadFileRead | null }
+
+export function readUploadData(data: Buffer, ext: UploadExtension, filename: string): UploadFileRead {
+  const sniff = sniffUpload(data, ext);
+  return { sniff, extracted: extractUploadMetadata(data, ext, filename, sniff.problem) };
+}
+
+/**
+ * Reads, hashes and copies one file, all of it synchronous: a network share or a damaged PDF can take
+ * minutes, so the server runs this in a worker thread (pdfWorkers().upload).
+ */
+export function readUploadFile(task: ReadUploadTask): ReadUploadResult {
+  const data = fs.readFileSync(task.source);
+  const sha256 = createHash("sha256").update(data).digest("hex");
+  if (task.sha256 && sha256 !== task.sha256) return { sha256, size: data.length, read: null };
+  if (task.copyTo) fs.writeFileSync(task.copyTo, data, { mode: 0o600 });
+  return { sha256, size: data.length, read: readUploadData(data, task.ext, task.filename) };
 }

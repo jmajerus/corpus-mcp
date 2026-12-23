@@ -126,6 +126,7 @@ document.getElementById("stage").addEventListener("click", async () => {
     notice.textContent = out.staged
       ? "Staged " + num(out.staged) + " file" + (out.staged === 1 ? "" : "s") + ". Review them on the Upload page, then preview and apply."
       : "No new files were copied.";
+    if (out.stopped) notice.textContent += " " + out.stopped;
     await load(true);
   } catch (e) { notice.textContent = ""; toast(e.message); }
 });

@@ -15,7 +15,7 @@ import { DUPLICATES_HTML } from "./web/duplicates.js";
 import { listIntake, returnIntakeStaging, skipIntakeFiles, skipIntakeStaging, stageIntakeBatch, unskipIntakeFiles } from "./intake.js";
 import { OpenBooks } from "./open-books.js";
 import { cachedCoverFile } from "./library-covers.js";
-import { MAX_UPLOAD_BYTES, stagedCoverFile, clearStagedUploads, listStagedUploads, removeStagedUpload, stageUpload, updateStagedUpload, type UploadSelection } from "./upload.js";
+import { MAX_UPLOAD_BYTES, stagedCoverFile, clearStagedUploads, listStagedUploads, removeStagedUpload, stageUploadAsync, updateStagedUpload, type UploadSelection } from "./upload.js";
 import { INTAKE_HTML } from "./web/intake.js";
 import { OPEN_BOOKS_HTML } from "./web/open-books.js";
 import { HEALTH_HTML } from "./web/health.js";
@@ -654,7 +654,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     else if (req.method === "POST" && path === "/api/intake/stage") {
       const by = await writer(); if (by === null) return;
       await readJson(req);
-      sendJson(res, 200, stageIntakeBatch(c, config, by));
+      sendJson(res, 200, await stageIntakeBatch(c, config, by));
     }
     else if (req.method === "POST" && path === "/api/intake/skip") {
       const by = await writer(); if (by === null) return;
@@ -706,7 +706,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
         let filename: string;
         try { filename = decodeURIComponent(rawHeader); } catch { filename = rawHeader; }
         const data = await readBytes(req);
-        sendJson(res, 201, stageUpload(c, config, filename, data, by));
+        sendJson(res, 201, await stageUploadAsync(c, config, filename, data, by));
       } else {
         sendJson(res, 400, { error: "Send application/octet-stream with the x-upload-filename header." });
       }
