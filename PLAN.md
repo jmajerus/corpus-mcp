@@ -1433,6 +1433,15 @@ required. A person's edits live in the staged draft and are never overwritten by
 findings. Only `candidate` files are read, and the worker pauses for a scan or an
 apply. Samples of files that leave the intake folder are deleted after 30 days.
 
+**Each job is a file in and a result out.** The code that reads a file takes the
+file and its options, and returns plain JSON. It never opens `corpus.db` or `data.db`
+and reads no server state: the server picks the jobs, checks each result against the
+file's hash and the scan version, and does all the writing. So the same job can run
+in a worker thread now, or later on a worker container elsewhere in the cluster that
+asks for jobs over HTTP. Preprocessing doesn't need that, since the NAS link and the
+catalogues' rate limits hold it back more than CPU does. OCR, embeddings (*Search by
+meaning*) and re-extracting the whole library might.
+
 **Open questions.** Where samples live (their own database keeps `data.db`, and its
 nightly backup, small, since they can be rebuilt), and whether the worker starts
 after every scan or on demand.
