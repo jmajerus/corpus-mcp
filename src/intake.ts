@@ -12,6 +12,7 @@ import {
   MAX_UPLOAD_BYTES,
   UPLOAD_EXTENSIONS,
   type UploadExtension,
+  clearStagedUploads,
   extractUploadMetadata,
   removeStagedUpload,
   sniffUpload,
@@ -561,7 +562,8 @@ export interface StageIntakeOptions { maxFiles?: number; maxBytes?: number }
 /**
  * Copy the next ready files into upload staging, stopping at the staging quota. Does not modify the NAS copy.
  * The files are read and copied in a worker thread, one at a time, so the server keeps answering; a scan, a
- * skip or a second batch is refused until this one ends. A file that can't be read ends the batch (`stopped`
+ * skip, a second batch or clearing staging is refused until this one ends. Removing or applying a staged file
+ * isn't, so what is staged is read again after each file. A file that can't be read ends the batch (`stopped`
  * says why) and stays on the ready list: the share may be down, which is no fault of the file's.
  */
 export async function stageIntakeBatch(c: Corpus, config: Config, actor?: string, limits: StageIntakeOptions = {}) {
@@ -579,12 +581,10 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
   reconcileStaged(c, config);
   const maxFiles = limits.maxFiles ?? MAX_STAGED_FILES;
   const maxBytes = limits.maxBytes ?? MAX_STAGED_TOTAL_BYTES;
-  const state = stagedUploadState(config);
-  let roomFiles = maxFiles - state.files;
+  let state = stagedUploadState(config);
   // One preview holds 250 MB. Leave the rest of the 500 MB staging room for the next batch.
-  const storageRoom = maxBytes - state.bytes;
-  const previewRoom = MAX_BATCH_BYTES - state.bytes;
-  let roomBytes = Math.min(storageRoom, Math.max(0, previewRoom));
+  const storageRoom = () => maxBytes - state.bytes;
+  const previewRoom = () => MAX_BATCH_BYTES - state.bytes;
   const rows = c.data.prepare("SELECT * FROM intake_files WHERE status = 'candidate' ORDER BY path").all() as IntakeDbRow[];
   if (!rows.length) return { staged: 0, linked: 0, remaining: 0 };
   const mark = c.data.prepare("UPDATE intake_files SET status = 'staged', staged_id = ?, seen_at = ? WHERE path = ?");
@@ -599,9 +599,10 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
       linked++;
       continue;
     }
-    if (roomFiles <= 0 || row.size > roomBytes) continue;
+    if (state.files >= maxFiles || row.size > Math.min(storageRoom(), Math.max(0, previewRoom()))) continue;
+    let real: string | null = null;
     try {
-      const real = await resolveIntakeFile(root, row.path).catch((error: Error) => {
+      real = await resolveIntakeFile(root, row.path).catch((error: Error) => {
         if (!(error instanceof ToolError)) throw error;
         note.run(error.message, now(), row.path);
         return null;
@@ -616,20 +617,25 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
         continue;
       }
       mark.run(record.id, now(), row.path);
-      state.hashes.set(record.sha256, record.id);
-      roomFiles--;
-      roomBytes -= record.size;
       staged++;
     } catch (error) {
+      // The file itself went meanwhile; anything else may be the share's fault.
+      const source = real;
+      if (source && await fs.promises.stat(source).then(() => false, (e: NodeJS.ErrnoException) => e.code === "ENOENT")) {
+        note.run(`${row.path} is no longer in the intake directory.`, now(), row.path);
+        continue;
+      }
       stopped = error instanceof ToolError ? error.message
         : `${row.path} could not be read (${(error as Error).message}), so staging stopped there. If the NAS is working, leave that file on the NAS and stage the rest.`;
       break;
+    } finally {
+      state = stagedUploadState(config);
     }
   }
   if (stopped && !staged && !linked) throw new ToolError(stopped);
   const remaining = c.data.prepare("SELECT COUNT(*) FROM intake_files WHERE status = 'candidate'").pluck().get() as number;
   if (!staged && !linked && rows.length) {
-    throw new ToolError(previewRoom < storageRoom
+    throw new ToolError(previewRoom() < storageRoom()
       ? "None of the ready files fit in this preview. Preview and apply the files already staged (250 MB at a time), then stage the next batch."
       : "None of the ready files fit in the remaining staging room. Apply or clear staged files on the Upload page first.");
   }
@@ -694,6 +700,18 @@ export function returnIntakeStaging(data: DataStore, stagedIds: string[]): { ret
   let returned = 0;
   for (const id of stagedIds) returned += back.run(now, id).changes;
   return { returned };
+}
+
+/**
+ * Removes every staged file, for the Upload page. Files waiting on an applied pair go back on the review list;
+ * the rest are left on the NAS. Refused while a batch is being staged, which would go on adding files.
+ */
+export function clearStaging(c: Corpus, config: Config): { cleared: number; returned_to_intake: number } {
+  if (c.intakeStaging) throw new ToolError(c.intakeStaging);
+  const { cleared, returned } = clearStagedUploads(config);
+  const back = returnIntakeStaging(c.data, returned).returned;
+  skipIntakeStaging(c.data);
+  return { cleared, returned_to_intake: back };
 }
 
 /**

@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import Database from "better-sqlite3";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Config } from "../src/config.js";
 import { openDataStore } from "../src/data.js";
 import { openDatabase } from "../src/db.js";
 import { scanLibraries } from "../src/indexer.js";
 import {
   assertIntakeRoot,
+  clearStaging,
   intakeTags,
   listIntake,
   markIntakeApplied,
@@ -478,6 +479,7 @@ it("stages in a worker thread, refusing a scan, a skip and a second batch meanwh
     await expect(stageIntakeBatch(c, config, "me@example.com")).rejects.toThrow(/being staged/);
     expect(() => skipIntakeFiles(c, config, ["A.pdf"])).toThrow(/being staged/);
     expect(() => new JobRunner(c, config, {} as JobCommands).start("intake", "apply")).toThrow(/being staged/);
+    expect(() => clearStaging(c, config)).toThrow(/being staged/);
     // The Upload page can list what is staged so far without disturbing the copy under way.
     listStagedUploads(c, config);
     expect(await batch).toMatchObject({ staged: 2, remaining: 0 });
@@ -540,4 +542,44 @@ it("clears a copy left behind by a server that stopped, not one under way", asyn
   fs.utimesSync(path.join(incoming(), "old"), hoursAgo, hoursAgo);
   await stageUploadAsync(c, config, "A.pdf", makePdf({ pages: [["Words"]] }));
   expect(fs.readdirSync(incoming())).toEqual(["new"]);
+});
+
+/** Runs `then` once the batch has looked up the named intake file, before it reads it. */
+function whenReached(name: string, then: () => void) {
+  const real = fs.promises.realpath.bind(fs.promises);
+  return vi.spyOn(fs.promises, "realpath").mockImplementation((async (file: string) => {
+    const found = await real(file);
+    if (path.basename(file) === name) then();
+    return found;
+  }) as typeof fs.promises.realpath);
+}
+
+it("never links a file to a staged copy that was removed during the batch", async () => {
+  const twice = makePdf({ pages: [["The same bytes under two names"]] });
+  fs.writeFileSync(path.join(intake, "A.pdf"), twice);
+  fs.writeFileSync(path.join(intake, "B.pdf"), makePdf({ pages: [["Another file between them"]] }));
+  fs.writeFileSync(path.join(intake, "C.pdf"), twice);
+  await scanIntake(c, config, () => {});
+  let removed = "";
+  const spy = whenReached("B.pdf", () => {
+    removed = c.data.prepare("SELECT staged_id FROM intake_files WHERE path = 'A.pdf'").pluck().get() as string;
+    removeStagedUpload(config, removed);
+    skipIntakeStaging(c.data, removed);
+  });
+  try { expect(await stageIntakeBatch(c, config, "me@example.com")).toMatchObject({ staged: 3, linked: 0 }); } finally { spy.mockRestore(); }
+  const id = c.data.prepare("SELECT staged_id FROM intake_files WHERE path = 'C.pdf'").pluck().get();
+  expect(removed).not.toBe("");
+  expect(id).not.toBe(removed);
+  expect(listStagedUploads(c, config).items.map(i => i.id)).toContain(id);
+  expect(statusOf("A.pdf")).toBe("skipped");
+});
+
+it("notes a file that goes just before it is read, and stages the rest", async () => {
+  for (const name of ["A.pdf", "B.pdf"]) fs.writeFileSync(path.join(intake, name), makePdf({ pages: [[`Distinct text for ${name}`]] }));
+  await scanIntake(c, config, () => {});
+  const spy = whenReached("A.pdf", () => fs.rmSync(path.join(intake, "A.pdf")));
+  let out: Awaited<ReturnType<typeof stageIntakeBatch>>;
+  try { out = await stageIntakeBatch(c, config, "me@example.com"); } finally { spy.mockRestore(); }
+  expect(out).toEqual({ staged: 1, linked: 0, remaining: 0 });
+  expect([statusOf("A.pdf"), statusOf("B.pdf")]).toEqual(["problem", "staged"]);
 });
