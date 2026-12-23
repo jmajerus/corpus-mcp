@@ -28,6 +28,7 @@ import { adminBook, adminBooks, adminCategories, adminCitekeys, oneOf } from "./
 import { markBookEditors } from "./creator-roles.js";
 import { CALIBRE_FILLS, applyEditorFills, enrichmentReport } from "./enrichment.js";
 import { ENRICHMENT_HTML } from "./web/enrichment.js";
+import { SearchWorkers } from "./search-runner.js";
 import { SEARCH_HTML } from "./web/search.js";
 import { MAX_PER_BOOK, isPerBook, searchSettings, setPerBook } from "./search-settings.js";
 import { type Config, loadConfig } from "./config.js";
@@ -69,7 +70,7 @@ import { type PublicStore, snapshotReader } from "./public/store.js";
 import { ZoteroSync, commitPin, linkZotero, zoteroCiteInfo, zoteroReport } from "./zotero.js";
 import {
   type BookRow, type Corpus, ToolError, citePassage, corpusStatus, listBooks, listShelves, listTags, pinCitekey, readBook, renderPageAsync,
-  getBook, searchLogLine, searchWithShares, tagCleanupPlan, unpinCitekey,
+  getBook, searchLogLine, searchWithSharesAsync, tagCleanupPlan, unpinCitekey,
 } from "./tools.js";
 
 const VERSION = "0.2.0";
@@ -149,10 +150,10 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
       advanced: z.boolean().optional().describe("Pass query to SQLite FTS5 unchanged (OR, NOT, NEAR(), column filters)"),
     },
     annotations: { title: "Search book text", ...readOnly },
-  }, (args) => run(() => {
+  }, (args) => runAsync(async () => {
     const started = performance.now();
     try {
-      const { result, books } = searchWithShares(c, args);
+      const { result, books } = await searchWithSharesAsync(c, args);
       console.error(searchLogLine(args, result, performance.now() - started, books));
       return json(result);
     } catch (error) {
@@ -628,7 +629,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       const p = url.searchParams, number = (name: string) => (p.get(name) ? Number(p.get(name)) : undefined);
       const limit = number("limit");
       if (limit !== undefined && !Number.isInteger(limit)) throw new ToolError("limit must be a whole number.");
-      const { result, books } = searchWithShares(c, { query: p.get("q") ?? "", per_book: number("per_book"), limit });
+      const { result, books } = await searchWithSharesAsync(c, { query: p.get("q") ?? "", per_book: number("per_book"), limit });
       sendJson(res, 200, { ...result, books });
     }
     else if (req.method === "GET" && path === "/api/enrichment") sendJson(res, 200, enrichmentReport(c, config));
@@ -1058,6 +1059,7 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
   // MuPDF work (covers, render_page, the duplicates page's content checks) runs in worker threads, so a
   // damaged PDF can't stop the server answering.
   usePdfWorkers();
+  const searchWorkers = corpus.searchWorkers = new SearchWorkers(config.dbPath);
   const fullConfig: Config = { ...config, admin: config.admin ?? loadConfig({}).admin };
   // The mirror syncs in the background on its own timer; the dashboard's job shares the same sync.
   const zotero = fullConfig.zotero ? new ZoteroSync(corpus, fullConfig.zotero) : null;
@@ -1165,6 +1167,7 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
     stopPublishing();
     stopHealth();
     stopStallWatch();
+    searchWorkers.close();
     openBooks?.stop();
     zotero?.stop();
     corpus.terminology?.stop();

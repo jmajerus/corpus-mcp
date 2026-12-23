@@ -297,9 +297,16 @@ points toward time spent waiting or off CPU. On Linux, the service's
 `io.pressure` cgroup file can help identify disk I/O waits. Overlapping work
 can include requests awaiting a network reply.
 
+Searches are ranked in two worker threads, each with its own read-only connection
+to the index, so a slow one doesn't hold up `/health`, the admin pages, or other
+requests. One that takes longer than 90 seconds, counted once a worker starts it,
+fails with an error. SQLite can't be interrupted while it sorts, so the thread
+may stay busy a little longer. A search is slowest just after a restart of the container, when the
+index has to come from disk; memory for the file cache helps most.
+
 Every `search_corpus` call writes one `search {…}` line to the same journal: the
 query as given and as searched (`match`), any stop words dropped, the filters,
-`count`, `has_more`, the cap used (`per_book`), the books on the page (`books`), and the time taken in `ms`; a search that fails has its `error` instead of the results. It's the evidence for tuning
+`count`, `has_more`, the cap used (`per_book`), the books on the page (`books`), and the time taken in `ms` (including any wait for a worker); a search that fails has its `error` instead of the results. It's the evidence for tuning
 search (see "Stemming errors" in PLAN.md). To list searches that found nothing:
 
 ```sh

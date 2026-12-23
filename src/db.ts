@@ -83,6 +83,9 @@ CREATE TABLE IF NOT EXISTS passages (
   text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS passages_book ON passages(book_id, page_index);
+-- A passage's place without its text, for ranking a search (src/search-rank.ts): a common word matches
+-- very many passages, and reading each row would read its text from disk.
+CREATE INDEX IF NOT EXISTS passages_place ON passages(id, book_id, page_index, ord);
 
 -- Calibre-Web's public shelves, replaced from its export on every scan. book_shelves.book_id joins
 -- books.id; it can name a book not (yet) in the index, so it has no foreign key.
