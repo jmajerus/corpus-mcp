@@ -1453,6 +1453,17 @@ describe("zotero mirror", () => {
       answer = async () => new Response(null, { status: 503 });
       expect(await commitPin(c, { book_id: "main:5", citekey: "one2001weak" }, sync)).toMatchObject({ zotero_state: "matched", zotero_note: null });
       await vi.waitFor(() => expect(logged.mock.calls.flat().join(" ")).toMatch(/quote-mcp answered 503/));
+
+      // Answered, but part of its refresh failed: what it says went wrong is logged.
+      answer = async () => Response.json({ folded: [], errors: ["corpus-mcp's books: no answer"] });
+      await commitPin(c, { book_id: "main:5", citekey: "one2001weak" }, sync);
+      await vi.waitFor(() => expect(logged.mock.calls.flat().join(" ")).toMatch(/couldn't refresh everything.*corpus-mcp's books: no answer/));
+      // Nothing wrong: nothing logged.
+      logged.mockClear();
+      answer = async () => Response.json({ folded: [], errors: [] });
+      await commitPin(c, { book_id: "main:5", citekey: "one2001weak" }, sync);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(logged).not.toHaveBeenCalled();
     } finally {
       logged.mockRestore();
     }

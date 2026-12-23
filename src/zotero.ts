@@ -484,8 +484,14 @@ export class ZoteroSync {
     if (!this.options.quoteMcpUrl) return;
     try {
       const res = await (this.options.fetchImpl ?? fetch)(new URL("/api/refresh", this.options.quoteMcpUrl), { method: "POST", signal: AbortSignal.timeout(90_000) });
-      await res.body?.cancel();
-      if (!res.ok) console.error(`quote-mcp answered ${res.status} to the refresh after a pin; its next import picks the book up.`);
+      if (!res.ok) {
+        await res.body?.cancel();
+        console.error(`quote-mcp answered ${res.status} to the refresh after a pin; its next import picks the book up.`);
+        return;
+      }
+      // It answers 200 with what it couldn't refresh in errors.
+      const { errors } = (await res.json()) as { errors?: string[] };
+      if (errors?.length) console.error(`quote-mcp couldn't refresh everything after a pin (${errors.join("; ")}); its next import tries again.`);
     } catch (error) {
       console.error(`quote-mcp didn't answer the refresh after a pin (${(error as Error).message}); its next import picks the book up.`);
     }
