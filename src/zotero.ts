@@ -422,6 +422,8 @@ export interface ZoteroSyncOptions {
   filingDeadlineMs?: number;
   /** Per request to holdings-mcp's /api/refresh (default 30 s). */
   refreshTimeoutMs?: number;
+  /** quote-mcp, told after a pin's matching so quotes from the book move to its Zotero item now; without it, nothing is. */
+  quoteMcpUrl?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -436,7 +438,7 @@ export class ZoteroSync {
 
   /**
    * After a pin: asks holdings-mcp to pull from zotero.org (when the API is holdings-mcp), syncs the mirror
-   * from it, which runs the matching, then asks holdings-mcp again so it reads the updated books feed.
+   * from it, which runs the matching, tells quote-mcp, then asks holdings-mcp again so it reads the updated books feed.
    * Resolves to notes on what failed, never rejects. Calls during a run share the next one, since the
    * running one may have asked holdings-mcp before their item reached Zotero.
    */
@@ -475,6 +477,21 @@ export class ZoteroSync {
   }
 
   /**
+   * Asks quote-mcp to read the books feed now, rather than at its next import. The pin doesn't wait for it, and a
+   * failure is only logged: it says nothing about the book's match, and quote-mcp's import picks the book up later.
+   */
+  private async tellQuotes(): Promise<void> {
+    if (!this.options.quoteMcpUrl) return;
+    try {
+      const res = await (this.options.fetchImpl ?? fetch)(new URL("/api/refresh", this.options.quoteMcpUrl), { method: "POST", signal: AbortSignal.timeout(90_000) });
+      await res.body?.cancel();
+      if (!res.ok) console.error(`quote-mcp answered ${res.status} to the refresh after a pin; its next import picks the book up.`);
+    } catch (error) {
+      console.error(`quote-mcp didn't answer the refresh after a pin (${(error as Error).message}); its next import picks the book up.`);
+    }
+  }
+
+  /**
    * A sync that starts after now: a sync already under way may have read holdings-mcp's copy before the
    * refresh just asked for, so it is waited out first. Another that starts meanwhile started after now too.
    */
@@ -488,6 +505,7 @@ export class ZoteroSync {
     await this.askHoldings(notes);
     try {
       await this.runAfterNow();
+      void this.tellQuotes();
     } catch (error) {
       notes.push(`the Zotero mirror didn't sync (${(error as Error).message})`);
     }

@@ -132,7 +132,11 @@ answers with `zotero` (`{ library, key, citekey, matched_by }` or null),
 `zotero_state` (`matched`, `citekey_differs`, `not_matched`, `not_checked`),
 and `zotero_note`. The refresh waits at most 45 s (30 s per holdings-mcp
 request); past that, or when it fails, the pin stands and the note says the
-match may still be on its way. Concurrent pins share one run.
+match may still be on its way. Concurrent pins share one run. Once the matching
+has run it also asks quote-mcp to refresh (`POST /api/refresh` on
+`CORPUS_QUOTE_MCP_URL`), so quotes saved from the book before it was filed move
+to its Zotero item now. The pin doesn't wait for that; a failure is logged, and
+quote-mcp's next import does it instead.
 
 quote-mcp's quotes are checked and anchored here, on the LAN only in the same
 way (§2 of the brief; [src/anchors.ts](../src/anchors.ts)):
@@ -277,7 +281,7 @@ normal refresh; changing backends or Pandoc versions requires staging and anchor
 | `CORPUS_PUBLIC` | `none` | `catalogue` turns on the public catalogue; its other settings are in [The public catalogue](public-site.md#setting-it-up) |
 | `CORPUS_TERMINOLOGY_URL` | `http://terminology-mcp.localdomain:8000` | terminology-mcp on the LAN, whose `cc-subjects` the vocabulary follows and where `add_provisional_term` proposes terms; `off` keeps the vocabulary as installed from a file ([categories](categories.md#installing-from-a-file)) |
 | `CORPUS_TERMINOLOGY_INTERVAL_SECONDS` | `30` | How often the follower reads terminology-mcp's changes; anything under 5 falls back to 30 |
-| `CORPUS_QUOTE_MCP_URL` | `http://quote-mcp.localdomain:8000` | quote-mcp on the LAN, which keeps the reader's quotes and where `/admin/quotes` leads; `off` turns that off |
+| `CORPUS_QUOTE_MCP_URL` | `http://quote-mcp.localdomain:8000` | quote-mcp on the LAN, which keeps the reader's quotes, is told when `pin_citekey` files a book, and is where `/admin/quotes` leads; `off` turns that off |
 | `CORPUS_HOLDINGS_URL` | `http://holdings-mcp.localdomain:8000` | holdings-mcp on the LAN: its worklist items waiting for corpus-mcp show on `/admin` and on each book's page, and `/admin/holdings-worklist` leads to its worklist, where they're dismissed; `off` turns that off |
 | `CORPUS_D1_PROXY_URL` / `CORPUS_D1_PROXY_TOKEN` | unset | The D1 proxy the public catalogue uploads through; deploy copies them from `.env` |
 
