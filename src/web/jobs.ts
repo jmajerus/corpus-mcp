@@ -35,6 +35,7 @@ export const JOB_HTML = page({
 <h1 id="title">Job</h1>
 <p class="sub" id="meta"></p>
 <p id="actions"></p>
+<div id="progress" hidden></div>
 <div id="items"></div>
 <h2>Output</h2>
 <pre id="log">Loading…</pre>`,
@@ -52,6 +53,9 @@ async function load() {
     " · started " + esc(when(j.created_at)) + (j.finished_at ? " · finished " + esc(when(j.finished_at)) : "") +
     (j.preview_of ? ' · applies <a href="/admin/jobs/' + j.preview_of + '">preview #' + j.preview_of + "</a>" : "") +
     (j.params && j.params.books ? " · books " + j.params.books.map((b) => bookLink(b, b)).join(", ") : "");
+  const progress = document.getElementById("progress");
+  progress.hidden = !j.progress;
+  progress.innerHTML = j.progress ? progressHtml(j.progress) : "";
   const items = j.items || [];
   const plan = j.params && j.params.plan;
   const nothing = j.status === "succeeded" && (plan?.books ? plan.books.length === 0 : items.every(it => it.convert_skipped));

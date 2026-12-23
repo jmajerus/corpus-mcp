@@ -21,6 +21,7 @@ import {
   stageIntakeBatch,
 } from "../src/intake.js";
 import { JobRunner, type JobCommands } from "../src/jobs.js";
+import { serveHttp } from "../src/server.js";
 import { stopPdfWorkers, usePdfWorkers } from "../src/pdf-runner.js";
 import { clearStagedUploads, listStagedUploads, removeStagedUpload, stageUpload, stageUploadAsync, uploadDir } from "../src/upload.js";
 import { INTAKE_HTML } from "../src/web/intake.js";
@@ -249,6 +250,21 @@ it("runs the scan as an admin job and does not refresh Calibre", async () => {
   const log = c.data.prepare("SELECT log FROM jobs WHERE id = ?").pluck().get(id) as string;
   expect(log).toContain("to review");
   expect(log).toContain("Nothing was copied");
+});
+
+it("gives a running scan's progress with its job, and to anyone asking the server", async () => {
+  fs.writeFileSync(path.join(intake, "Broken.epub"), "not a zip");
+  const runner = new JobRunner(c, config, { async refresh() {} } as unknown as JobCommands);
+  const id = runner.start("intake", "apply");
+  const { progress } = runner.get(id) as any;
+  expect(progress).toMatchObject({ kind: "scan", done: 0 });
+  await expect.poll(() => (runner.get(id) as any).status).toBe("succeeded");
+  expect(runner.get(id)).not.toHaveProperty("progress");
+  const server = await serveHttp(config, { log: () => {} } as any);
+  try {
+    const { port } = server.address() as { port: number };
+    expect(await (await fetch(`http://127.0.0.1:${port}/api/intake/progress`)).json()).toEqual({ progress: null });
+  } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
 it("clears the ledger when the intake directory changes, even if path, size, and mtime match", async () => {
@@ -572,6 +588,44 @@ it("never links a file to a staged copy that was removed during the batch", asyn
   expect(id).not.toBe(removed);
   expect(listStagedUploads(c, config).items.map(i => i.id)).toContain(id);
   expect(statusOf("A.pdf")).toBe("skipped");
+});
+
+it("reports how far a scan has got, and clears it at the end", async () => {
+  for (const name of ["A.pdf", "B.pdf"]) fs.writeFileSync(path.join(intake, name), makePdf({ pages: [[`Distinct text for ${name}`]] }));
+  const seen: any[] = [];
+  fs.mkdirSync(path.join(intake, "Vendor"));
+  const listing = whenReached("Vendor", () => { seen.push({ ...c.intakeProgress }); });
+  // A damaged file is logged while it is the one being read.
+  fs.writeFileSync(path.join(intake, "C.epub"), "not a zip");
+  const checking: any[] = [];
+  const running = scanIntake(c, config, text => { if (text.startsWith("problem")) checking.push({ ...c.intakeProgress }); });
+  expect(c.intakeProgress).toEqual({ kind: "scan", phase: "library", done: 0, total: null });
+  try { await running; } finally { listing.mockRestore(); }
+  expect(seen[0]).toMatchObject({ kind: "scan", phase: "listing", total: null });
+  expect(checking).toEqual([{ kind: "scan", phase: "checking", done: expect.any(Number), total: 3, file: "C.epub" }]);
+  expect(c.intakeProgress).toBeUndefined();
+  expect(listIntake(c, config, {}).progress).toBeNull();
+});
+
+it("reports the files and bytes of a batch, and clears it at the end", async () => {
+  const same = makePdf({ pages: [["The same bytes under two names"]] });
+  const other = makePdf({ pages: [["Another file, a little longer than that one"]] });
+  fs.writeFileSync(path.join(intake, "A.pdf"), same);
+  fs.writeFileSync(path.join(intake, "B.pdf"), same);
+  fs.writeFileSync(path.join(intake, "C.pdf"), other);
+  await scanIntake(c, config, () => {});
+  let during: any;
+  const spy = whenReached("C.pdf", () => { during = { ...listIntake(c, config, {}).progress }; });
+  try { await stageIntakeBatch(c, config, "me@example.com"); } finally { spy.mockRestore(); }
+  // B is linked to A's staged copy, so it isn't one of the files to read.
+  expect(during).toEqual({ kind: "stage", phase: "staging", done: 1, total: 2, bytes: same.length, total_bytes: same.length + other.length, file: "C.pdf" });
+  expect(c.intakeProgress).toBeUndefined();
+});
+
+it("clears the progress of a scan or batch that fails", async () => {
+  await expect(scanIntake(c, { ...config, intakeRoot: undefined }, () => {})).rejects.toThrow(/CORPUS_INTAKE_ROOT/);
+  await expect(stageIntakeBatch(c, { ...config, intakeRoot: undefined }, "me@example.com")).rejects.toThrow(/CORPUS_INTAKE_ROOT/);
+  expect([c.intakeProgress, c.intakeStaging, c.intakePaused]).toEqual([undefined, undefined, undefined]);
 });
 
 it("notes a file that goes just before it is read, and stages the rest", async () => {

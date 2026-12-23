@@ -4,7 +4,7 @@ import path from "node:path";
 import { readCatalogue } from "./calibre.js";
 import type { Config } from "./config.js";
 import type { DataStore } from "./data.js";
-import { type Corpus, ToolError } from "./tools.js";
+import { type Corpus, type IntakeProgress, ToolError } from "./tools.js";
 import {
   MAX_BATCH_BYTES,
   MAX_STAGED_FILES,
@@ -139,8 +139,9 @@ interface WalkedFile { rel: string; real: string; size: number; mtimeMs: number;
 /**
  * Ebook files under root. Directory symlinks are not followed. A symlink whose target leaves root is ignored.
  * Each call is awaited: root is a network share, where a folder not looked at lately takes many seconds.
+ * `found` is told the number of files so far.
  */
-export async function walkIntake(root: string): Promise<{ files: WalkedFile[]; outside: number; unreadable: number }> {
+export async function walkIntake(root: string, found: (files: number) => void = () => {}): Promise<{ files: WalkedFile[]; outside: number; unreadable: number }> {
   const files: WalkedFile[] = [];
   let outside = 0;
   let unreadable = 0;
@@ -157,6 +158,7 @@ export async function walkIntake(root: string): Promise<{ files: WalkedFile[]; o
     queue.push(full);
   };
   while (queue.length) {
+    found(files.length);
     const dir = queue.pop()!;
     let entries: fs.Dirent[];
     try {
@@ -166,6 +168,7 @@ export async function walkIntake(root: string): Promise<{ files: WalkedFile[]; o
       continue;
     }
     for (const entry of entries) {
+      found(files.length);
       if (entry.name === "." || entry.name === "..") continue;
       const full = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) {
@@ -371,13 +374,17 @@ export function sinceLastScanLine(added: Record<IntakeStatus, number>, changed: 
 export async function scanIntake(c: Corpus, config: Config, log: (text: string) => void = () => {}): Promise<IntakeScanSummary> {
   const previousPause = c.intakePaused;
   c.intakePaused = INTAKE_PAUSE;
+  const progress: IntakeProgress = { kind: "scan", phase: "library", done: 0, total: null };
+  c.intakeProgress = progress;
   try {
     const adopted = adoptIntakeRoot(c, config);
     const root = adopted.root;
     if (adopted.reset) log("The intake directory changed, so the previous ledger was cleared.\n");
     reconcileStaged(c, config);
     const byHash = await libraryHashes(c, config);
-    const walked = await walkIntake(root);
+    progress.phase = "listing";
+    const walked = await walkIntake(root, files => { progress.done = files; });
+    Object.assign(progress, { phase: "checking", done: 0, total: walked.files.length });
     const live = stagedUploadState(config).ids;
     const existing = new Map(
       (c.data.prepare("SELECT * FROM intake_files").all() as IntakeDbRow[]).map(row => [row.path, row]),
@@ -395,6 +402,7 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
     const changed = emptyCounts();
     const seenPaths = new Set<string>();
     for (const file of walked.files) {
+      progress.done = seen;
       seen++;
       seenPaths.add(file.rel);
       const row = existing.get(file.rel);
@@ -425,6 +433,7 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
         if (current?.status === "staged" && current.staged_id) removeStagedUpload(config, current.staged_id);
         const since = !row || row.status === "absent" ? added : changed;
         try {
+          progress.file = file.rel;
           const classified = await classifyFile(file, byHash);
           upsert.run({
             path: file.rel,
@@ -453,6 +462,7 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
           log(`problem  ${file.rel}: ${(error as Error).message}\n`);
         }
       }
+      progress.file = undefined;
       if (seen % 50 === 0) log(`Scanned ${seen} files…\n`);
       await new Promise(resolve => setImmediate(resolve));
     }
@@ -478,6 +488,7 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
     return { root, seen, unchanged, outside: walked.outside, unreadable: walked.unreadable, counts, added, changed };
   } finally {
     c.intakePaused = previousPause;
+    c.intakeProgress = undefined;
   }
 }
 
@@ -525,6 +536,7 @@ export function listIntake(c: Corpus, config: Config, query: { status?: string; 
     offset,
     items,
     reset,
+    progress: c.intakeProgress ?? null,
     staging: { files: staging.files, bytes: staging.bytes, max_files: MAX_STAGED_FILES, max_bytes: MAX_STAGED_TOTAL_BYTES },
   };
 }
@@ -568,6 +580,7 @@ export async function stageIntakeBatch(c: Corpus, config: Config, actor?: string
     return await stageBatch(c, config, actor, limits);
   } finally {
     c.intakeStaging = undefined;
+    c.intakeProgress = undefined;
   }
 }
 
@@ -585,6 +598,18 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
   const mark = c.data.prepare("UPDATE intake_files SET status = 'staged', staged_id = ?, seen_at = ? WHERE path = ?");
   const note = c.data.prepare("UPDATE intake_files SET status = 'problem', problem = ?, seen_at = ? WHERE path = ?");
   const now = () => new Date().toISOString();
+  // What will fit, worked out ahead for the progress shown. The loop decides for itself: a file that turns out
+  // to be damaged leaves room for another, and one removed meanwhile does too.
+  const fits = { files: 0, bytes: 0 }, counted = new Set(state.hashes.keys());
+  for (const row of rows) {
+    if (row.sha256 && counted.has(row.sha256)) continue;
+    if (state.files + fits.files >= maxFiles || row.size > Math.min(storageRoom(), Math.max(0, previewRoom())) - fits.bytes) continue;
+    fits.files++;
+    fits.bytes += row.size;
+    if (row.sha256) counted.add(row.sha256);
+  }
+  const progress: IntakeProgress = { kind: "stage", phase: "staging", done: 0, total: fits.files, bytes: 0, total_bytes: fits.bytes };
+  c.intakeProgress = progress;
   let staged = 0;
   let linked = 0;
   let stopped: string | undefined;
@@ -596,6 +621,9 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
     }
     if (state.files >= maxFiles || row.size > Math.min(storageRoom(), Math.max(0, previewRoom()))) continue;
     let real: string | null = null;
+    progress.file = row.path;
+    progress.total = Math.max(progress.total!, progress.done + 1);
+    progress.total_bytes = Math.max(progress.total_bytes!, progress.bytes! + row.size);
     try {
       real = await resolveIntakeFile(root, row.path).catch((error: Error) => {
         if (!(error instanceof ToolError)) throw error;
@@ -625,6 +653,8 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
       break;
     } finally {
       state = stagedUploadState(config);
+      progress.done++;
+      progress.bytes! += row.size;
     }
   }
   if (stopped && !staged && !linked) throw new ToolError(stopped);
