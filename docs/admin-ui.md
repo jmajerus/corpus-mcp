@@ -550,7 +550,7 @@ too. The number of files in a batch is worked out beforehand, so it can change i
 
 On the Upload page, each staged file says whether its background checks (ISBN lookup, cover, comparison of contents)
 are still running, are complete, or failed. A failed lookup is tried again when the page is loaded ten minutes or
-more later.
+more later. The contents check fails when this file, or the library's copy, can't be read; a warning says which.
 
 The scan job's log ends with the totals by status, including files already
 **staged on the Upload page**, and a line saying what changed since the previous

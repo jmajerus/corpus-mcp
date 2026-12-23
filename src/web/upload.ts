@@ -60,8 +60,12 @@ const pending = (it) => (it.contents_pending || []).length > 0 || coverPending(i
 function checksBadge(it) {
   const left = [lookupPending(it) ? "ISBN lookup" : "", coverPending(it) ? "cover" : "", (it.contents_pending || []).length ? "contents" : ""].filter(Boolean);
   if (left.length) return '<span class="badge checks"><span class="sign" aria-hidden="true">…</span>Still checking: ' + esc(left.join(", ")) + "</span>";
-  const failed = [(it.isbn_lookup || {}).error ? "ISBN lookup" : "", (it.cover || {}).error ? "cover" : ""].filter(Boolean);
-  if (failed.length) return '<span class="badge warn checks" title="It is tried again when this page is loaded ten minutes or more after it failed"><span class="sign" aria-hidden="true">!</span>Checks done, but failed: ' + esc(failed.join(", ")) + "</span>";
+  const lookups = [(it.isbn_lookup || {}).error ? "ISBN lookup" : "", (it.cover || {}).error ? "cover" : ""].filter(Boolean);
+  // This file, or a library copy it is compared with, could not be read; the warnings below say which.
+  const unread = (it.content_warnings || []).some((w) => w.measure === "error");
+  const failed = lookups.concat(unread ? ["contents"] : []);
+  const why = [lookups.length ? "A failed lookup is tried again when this page is loaded ten minutes or more later." : "", unread ? "A file could not be read to compare contents; see the warning below." : ""].filter(Boolean).join(" ");
+  if (failed.length) return '<span class="badge warn checks" title="' + esc(why) + '"><span class="sign" aria-hidden="true">!</span>Checks done, but failed: ' + esc(failed.join(", ")) + "</span>";
   return '<span class="badge good checks" title="Nothing is still being checked in the background for this file"><span class="sign" aria-hidden="true">✓</span>Checks complete</span>';
 }
 const editorsOf = (it) => it.draft.editors || [];

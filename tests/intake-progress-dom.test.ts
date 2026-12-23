@@ -101,5 +101,8 @@ it("says on each staged file whether its background checks are done", async () =
     expect(badge({ isbn_lookup: { status: "pending" }, cover: { status: "pending" }, contents_pending: ["PDF"] })).toEqual(["badge checks", "…Still checking: ISBN lookup, cover, contents"]);
     expect(badge({ isbn_lookup: { status: "found" }, cover: { status: "none", error: null }, contents_pending: [] })).toEqual(["badge good checks", "✓Checks complete"]);
     expect(badge({ isbn_lookup: { status: "error", error: "timed out" }, cover: { status: "found" } })).toEqual(["badge warn checks", "!Checks done, but failed: ISBN lookup"]);
+    const warned = (measure: string) => badge({ isbn_lookup: { status: "found" }, cover: { status: "found" }, contents_pending: [], content_warnings: [{ format: "PDF", measure, copy: "main:1", message: "", against: [] }] });
+    expect(warned("error")).toEqual(["badge warn checks", "!Checks done, but failed: contents"]);
+    expect(warned("words")).toEqual(["badge good checks", "✓Checks complete"]);
   } finally { page.close(); }
 });
