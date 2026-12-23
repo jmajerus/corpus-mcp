@@ -12,7 +12,7 @@ import { HOST_SPACING_MS, isbnNet, lookUpIsbn } from "../src/isbn-lookup.js";
 import { type JobCommands, JobRunner } from "../src/jobs.js";
 import { citePassage } from "../src/tools.js";
 import {
-  extractUploadMetadata, listStagedUploads, stageUpload, stagedCoversSettled, stagedLookupsSettled, updateStagedUpload, uploadBatchPlan,
+  extractUploadMetadata, listStagedUploads, stageUpload, stagedCoversSettled, stagedLookupsSettled, updateStagedUpload, uploadBatchPlan, uploadDir,
 } from "../src/upload.js";
 import { Vocabulary } from "../src/vocabulary.js";
 import { makeLibrary, makePdf, tempDir } from "./fixtures.js";
@@ -194,6 +194,43 @@ describe("staging a file with an ISBN", () => {
     expect(item.draft.authors).toEqual(["Zhiming Zhao", "Margareta Hellstrom", "Keith Jeffery"]);
     expect(item.draft.editors).toEqual(["Zhiming Zhao", "Margareta Hellstrom"]);
     expect(item.isbn_lookup.filled).toEqual(["editors"]);
+  });
+
+  it("replaces names guessed from the pages with the catalogue's, but never ones a person typed", async () => {
+    fakeCatalogues();
+    const guessed = (words: string) => makePdf({ pages: [["Front matter", words], [`ISBN ${EDITED}`, "Copyright 2020 by Kelly Oliver"]] });
+    const a = stageUpload(c, config, "Towards Interoperable Research Infrastructures.pdf", guessed("One file."));
+    const b = stageUpload(c, config, "Towards Interoperable Research Infrastructures 2.pdf", guessed("Another file."));
+    expect(a.draft.authors).toEqual(["Kelly Oliver"]);
+    // As the upload page saves a changed tag: with the authors and editors as they were.
+    updateStagedUpload(c, config, a.id, { tags: ["Surgery"], authors: ["Kelly Oliver"], editors: [] });
+    updateStagedUpload(c, config, b.id, { authors: ["Ada Lovelace"] });
+    await stagedLookupsSettled();
+    const items = listStagedUploads(c, config).items;
+    const first = items.find((i: any) => i.id === a.id)!;
+    expect(first.draft).toMatchObject({ authors: ["Zhiming Zhao", "Margareta Hellström"], editors: ["Zhiming Zhao", "Margareta Hellström"] });
+    expect(first.isbn_lookup).toMatchObject({ filled: ["authors", "editors"], replaced_authors: ["Kelly Oliver"] });
+    expect(items.find((i: any) => i.id === b.id)!.draft.authors).toEqual(["Ada Lovelace"]);
+  });
+
+  it("fills from the answer it already has when a newer reading drops a wrong author", async () => {
+    const requests = fakeCatalogues();
+    const pdf = makePdf({ pages: [["Front matter"], [`ISBN ${EDITED}`]] });
+    const staged = stageUpload(c, config, "Towards Interoperable Research Infrastructures.pdf", pdf);
+    await stagedLookupsSettled();
+    // As the release before staged it: the journal as author, so the lookup filled nothing.
+    const file = path.join(uploadDir(config), `${staged.id}.json`);
+    const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+    Object.assign(rec.extracted, { authors: ["Neurogastroenterol Motil"], metadata_scan: 4 });
+    rec.draft.authors = ["Neurogastroenterol Motil"];
+    delete rec.draft.editors;
+    rec.isbn_lookup.filled = [];
+    fs.writeFileSync(file, JSON.stringify(rec));
+    const asked = requests.length;
+    const [item] = listStagedUploads(c, config).items;
+    expect(item.draft).toMatchObject({ authors: ["Zhiming Zhao", "Margareta Hellström"], editors: ["Zhiming Zhao", "Margareta Hellström"] });
+    expect(item.isbn_lookup).toMatchObject({ status: "found", filled: expect.arrayContaining(["authors", "editors"]) });
+    expect(requests.length).toBe(asked);
   });
 
   it("asks again about an ISBN neither catalogue knew, once 30 days have passed", async () => {

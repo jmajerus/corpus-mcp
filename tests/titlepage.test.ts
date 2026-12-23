@@ -123,6 +123,15 @@ describe("title-page scan", () => {
     expect(scanTitlePage([page(1, "Mastering Go\n\nFourth Edition")], "masteringgo fourthedition").title?.title).toBe("Mastering Go Fourth Edition");
   });
 
+  it("takes no journal after a © in a reference list for a copyright holder", () => {
+    const cited = (text: string) => names(scanTitlePage([page(199, text)], "Functional Diseases of the Esophagus"));
+    expect(cited("Yadlapati R, Kahrilas PJ, et al. Esophageal motility disorders: Chicago\nclassification version 4.0©. Neurogastroenterol Motil. 2021;33(1):e14058.")).toEqual([]);
+    expect(cited("classification version 4.0©. Neurogastroenterol Motil.\n2021;33(1):e14058.")).toEqual([]);
+    expect(cited("version 4.0©. Neurogastroenterol Motil. 2021 Jan;33:12-20.")).toEqual([]);
+    // A holder with several years is still a holder.
+    expect(cited("© 2019; 2021 Kelly Oliver")).toEqual(["Kelly Oliver"]);
+  });
+
   it("keeps a company's suffix with it, so a publisher holding the copyright is no author", () => {
     expect(names(scanTitlePage([page(1, "Copyright © 1962 by Alfred A. Knopf, Inc.")], "A Book"))).toEqual([]);
   });

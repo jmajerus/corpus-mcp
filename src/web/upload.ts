@@ -60,7 +60,7 @@ const editorsOf = (it) => it.draft.editors || [];
 const authorsOnly = (it) => it.draft.authors.filter((a) => !editorsOf(it).includes(a));
 const FIELD_NAMES = { title: "title", authors: "authors", editors: "editors", year: "year" };
 
-/** What the ISBN lookup found, and which empty fields it filled, so they can be checked. */
+/** What the ISBN lookup found, and which empty or guessed fields it filled, so they can be checked. */
 function lookupHtml(it) {
   const l = it.isbn_lookup || {};
   if (l.status === "pending") return '<p class="note">Looking up the ISBN in Crossref and Open Library; this page updates when done.</p>';
@@ -78,7 +78,7 @@ function lookupHtml(it) {
   ].filter(Boolean).join(" · ");
   const filled = (l.filled || []).map((k) => FIELD_NAMES[k] || k);
   return '<p class="' + (filled.length ? "warning" : "note") + '">' +
-    (filled.length ? "Filled the empty " + esc(filled.join(", ")) + " from " + from + " (ISBN " + esc(l.isbn) + "); check before adding. " : from + " (ISBN " + esc(l.isbn) + "): ") +
+    (filled.length ? "Filled the " + esc(filled.join(", ")) + " from " + from + " (ISBN " + esc(l.isbn) + "); check before adding. " + ((l.replaced_authors || []).length ? "The names read from the pages were replaced: " + esc(l.replaced_authors.join("; ")) + ". " : "") : from + " (ISBN " + esc(l.isbn) + "): ") +
     (filled.length ? from + " lists: " : "") + says +
     (l.error ? ' <span class="note">(The other catalogue couldn’t be asked: ' + esc(l.error) + "; it is asked again in a few minutes.)</span>" : "") + "</p>";
 }

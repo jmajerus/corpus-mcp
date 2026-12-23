@@ -13,7 +13,7 @@ import { editorsAmong } from "./creator-roles.js";
 import { findPrintedIsbns, isbn13, ownPrintedIsbns, validIsbn } from "./isbn.js";
 import { type IsbnRecord, MISS_RETRY_MS } from "./isbn-lookup.js";
 import { COLLECTORS, catalogueEvidence } from "./collectors.js";
-import { mangledTitle, personName, scanTitlePage } from "./titlepage.js";
+import { mangledTitle, personName, scanTitlePage, squash } from "./titlepage.js";
 import { type Corpus, ToolError } from "./tools.js";
 import { findPrintedYears, printedYear } from "./years.js";
 
@@ -92,6 +92,8 @@ export interface ExtractedUploadMetadata {
   metadata_source: "embedded" | "titlepage" | "filename";
   /** The names in authors the file marks as editors (an EPUB's opf:role or refines role "edt"). */
   editors?: string[];
+  /** True when authors were read off the pages (scanTitlePage): a guess, which a catalogue's names replace. */
+  authors_guessed?: boolean;
   author_order_aligned?: boolean;
   /** The UPLOAD_METADATA_SCAN this was read with; older records are read again (evaluateStagedUpload). */
   metadata_scan?: number;
@@ -120,8 +122,10 @@ export interface StagedIsbnLookup {
   key: string;
   checked_at: string;
   found: IsbnRecord | null;
-  /** The draft fields the lookup filled because they were empty: title, authors, editors, year. */
+  /** The draft fields the lookup filled because they were empty or a guess: title, authors, editors, year. */
   filled: string[];
+  /** The names guessed from the pages that the catalogue's authors or editors replaced. */
+  replaced_authors?: string[];
   error?: string;
 }
 
@@ -462,9 +466,10 @@ function recordIdentifier(identifiers: Record<string, string>, scheme: string, r
  * Bump when reading a file's metadata improves, so staged files are read again: 1, printed ISBNs without
  * adverts (ownPrintedIsbns); 2, 20 front pages of a PDF and names under the title (scanTitlePage); 3, the
  * printed title for one from a file name, and "About the author" names only where a paragraph starts; 4,
- * an EPUB's editors (creators and contributors with the role "edt").
+ * an EPUB's editors (creators and contributors with the role "edt"); 5, no author from a journal named
+ * after a © in a reference list, and authors_guessed.
  */
-const UPLOAD_METADATA_SCAN = 4;
+const UPLOAD_METADATA_SCAN = 5;
 
 /** The front pages of a PDF read for its metadata, as many as the indexer reads for a library book. */
 const PDF_FRONT_PAGES = 20;
@@ -559,6 +564,7 @@ export function extractUploadMetadata(data: Buffer, ext: UploadExtension, filena
         const tp = scanTitlePage(matter, out.title, { findTitle: guessed });
         if (!out.authors.length && tp.authors.length) {
           out.authors = tp.authors.map(a => a.name);
+          out.authors_guessed = true;
           if (out.metadata_source === "filename") out.metadata_source = "titlepage";
         }
         if (guessed && tp.title) {
@@ -608,6 +614,7 @@ export function extractUploadMetadata(data: Buffer, ext: UploadExtension, filena
           const tp = scanTitlePage(pages, out.title, { findTitle: guessed });
           if (!out.authors.length && tp.authors.length) {
             out.authors = tp.authors.map(a => a.name);
+            out.authors_guessed = true;
             if (out.metadata_source === "filename") out.metadata_source = "titlepage";
           }
           if (guessed && tp.title) {
@@ -818,13 +825,25 @@ export async function stagedLookupsSettled(): Promise<void> {
 }
 
 /**
- * Fills a draft's empty fields from what the catalogues say: never a field that has a value, so neither
- * the file's own metadata nor anything a person typed is replaced. Returns the fields filled.
+ * Whether the draft's authors are still the names guessed from the pages, and the catalogue's are others.
+ * The same people in another order, or with other accents or spacing, are no reason to replace them.
+ * Editors a person named keep the guess; an empty list doesn't, since the upload page sends one with every save.
+ */
+function wrongGuess(rec: StagedUploadRecord, names: string[]): boolean {
+  const { extracted, draft } = rec;
+  if (!extracted.authors_guessed || draft.editors?.length || JSON.stringify(draft.authors) !== JSON.stringify(extracted.authors)) return false;
+  const people = (list: string[]) => JSON.stringify(list.map(squash).sort());
+  return people(draft.authors) !== people(names);
+}
+
+/**
+ * Fills a draft's empty fields from what the catalogues say, and replaces a title or authors that are only
+ * a guess: never the file's own metadata, nor anything a person typed. Returns the fields filled.
  */
 export function fillFromLookup(rec: StagedUploadRecord, found: IsbnRecord): string[] {
   const filled: string[] = [];
   const names = cleanAuthorList([...found.authors, ...found.editors]);
-  if (!rec.draft.authors.length && names.length) {
+  if (names.length && (!rec.draft.authors.length || wrongGuess(rec, names))) {
     rec.draft.authors = names;
     filled.push("authors");
     const editors = editorsAmong(names, found.editors);
@@ -865,14 +884,18 @@ async function runIsbnLookup(c: Corpus, config: Config, rec: StagedUploadRecord,
   const current = readStagedRecords(dir).find(r => r.id === rec.id);
   if (!current || current.sha256 !== rec.sha256 || lookupKey(current) !== key) return;
   // A retry after a failure fills only what is still empty, like the first try.
+  const guess = current.draft.authors;
   const filled = found ? fillFromLookup(current, found) : [];
+  const earlier = sameIsbns(current.isbn_lookup?.key, key) ? current.isbn_lookup : undefined;
+  const replaced = filled.includes("authors") && guess.length ? guess : earlier?.replaced_authors;
   // A partial answer (one source failed) fills what it can, and is asked again after a while like a failure.
   error ??= found?.incomplete;
   current.isbn_lookup = {
     // A title this lookup filled would pick the same record again, so the key is taken after the fill.
     key: lookupKey(current), checked_at: new Date().toISOString(), found,
     // What an earlier lookup of the same ISBNs filled (before a title it filled, or a person typed, changed the key).
-    filled: [...new Set([...(sameIsbns(current.isbn_lookup?.key, key) ? current.isbn_lookup!.filled : []), ...filled])],
+    filled: [...new Set([...(earlier?.filled ?? []), ...filled])],
+    ...(replaced ? { replaced_authors: replaced } : {}),
     ...(error ? { error } : {}),
   };
   saveStagedRecord(dir, current);
@@ -888,6 +911,7 @@ function isbnLookupView(c: Corpus, config: Config, rec: StagedUploadRecord) {
   const f = lookup.found;
   return {
     status: "found" as const, source: f.source, isbn: f.isbn, filled: lookup.filled, ...(lookup.error ? { error: lookup.error } : {}),
+    ...(lookup.replaced_authors ? { replaced_authors: lookup.replaced_authors } : {}),
     found: { title: f.title, authors: f.authors, editors: f.editors, year: f.year, publisher: f.publisher },
   };
 }
@@ -1192,6 +1216,16 @@ export function evaluateStagedUpload(c: Corpus, config: Config, rec: StagedUploa
     }
     if (same(rec.draft.year, rec.extracted.year)) rec.draft.year = fresh.year;
     rec.extracted = { ...fresh, author_order_aligned: true };
+    // The catalogue's answer stands, so what this reading left empty or a guess is filled from it here. An
+    // answer for other ISBNs or another title isn't used: stagedIsbnLookup asks again for those.
+    const lookup = rec.isbn_lookup;
+    if (lookup?.found && lookup.key === lookupKey(rec)) {
+      const guess = rec.draft.authors;
+      const filled = fillFromLookup(rec, lookup.found);
+      if (filled.includes("authors") && guess.length) lookup.replaced_authors = guess;
+      lookup.filled = [...new Set([...lookup.filled, ...filled])];
+      lookup.key = lookupKey(rec);
+    }
     saveStagedRecord(dir, rec);
   }
 

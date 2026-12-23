@@ -1377,7 +1377,7 @@ applying stays a person's job.
 - *Living taxonomy*: catalogue subjects become category suggestions, which go into
   `tag_proposals` for review like an agent's.
 - Intake stays a ledger of files on the NAS; it shares the collectors through
-  staging, not this pass.
+  staging, not this pass. *Preprocessing at intake* would run them earlier.
 
 ### Stages
 
@@ -1392,6 +1392,59 @@ applying stays a person's job.
    page. Upload apply writes the ISBN.
 3. Conflicts reviewed one book at a time, and rejections remembered.
 4. `split_authors`, and catalogue subjects as category suggestions.
+
+## Preprocessing at intake (proposed 2026-12-23)
+
+**Why.** Staging a file does most of its work while a person waits, and on the
+server's main thread. On 2026-12-23, `POST /api/intake/stage` took 5 to 14 seconds in
+the logged slow cases and held the event loop for nearly all of it, so every other
+request waited too. Only 2 to 5 seconds of that was CPU. The rest was waiting,
+probably on the synchronous read from the NAS and the write into staging.
+
+The scan (`src/intake.ts`) already hashes each file once and skips unchanged ones.
+But it reads only a PDF's first kilobyte, and what it reads from an EPUB or Kindle
+file is read again at staging.
+
+**What.** Read each candidate once, in the background after a scan, and let staging
+attach the results. It runs in a worker thread in corpus-mcp's own container, not on
+a separate server: that would need its own NAS mount and deployment, and a second
+copy of the reading and matching rules.
+
+1. **Staging off the main thread.** The copy from the NAS becomes a stream that
+   hashes as it goes, and metadata reading moves to a worker. This is worth doing
+   without the rest, and the rest doesn't fix the freezes without it.
+2. **Page samples.** For each candidate, the text of the pages that
+   `extractUploadMetadata` reads (a PDF's first 20 and last 2), its embedded
+   metadata, and the version of the extraction. Keyed by SHA-256, so a moved or
+   renamed file keeps its sample. A better reading rule is then applied to the
+   samples without reading the NAS again (about 37 GB in 2,700 files).
+3. **Findings.** Title, names, printed ISBNs and year from the sample, stamped with
+   `UPLOAD_METADATA_SCAN`; then the catalogue lookup, through the same collector and
+   cache as staging, at its throttled rate; then the cover.
+4. **Intake page.** Shows what was found and what needs attention before staging: no
+   author, no ISBN, or names the catalogue disagrees with.
+
+**What is not saved.** Matches against the library and against other staged files.
+Both change with every batch, so they are worked out at staging and preview, as now.
+
+**Rules.** Staging still checks the file's hash against the scan's. A file with no
+findings yet, or stale ones, is read at staging as today, so preprocessing is never
+required. A person's edits live in the staged draft and are never overwritten by
+findings. Only `candidate` files are read, and the worker pauses for a scan or an
+apply. Samples of files that leave the intake folder are deleted after 30 days.
+
+**Each job is a file in and a result out.** The code that reads a file takes the
+file and its options, and returns plain JSON. It never opens `corpus.db` or `data.db`
+and reads no server state: the server picks the jobs, checks each result against the
+file's hash and the scan version, and does all the writing. So the same job can run
+in a worker thread now, or later on a worker container elsewhere in the cluster that
+asks for jobs over HTTP. Preprocessing doesn't need that, since the NAS link and the
+catalogues' rate limits hold it back more than CPU does. OCR, embeddings (*Search by
+meaning*) and re-extracting the whole library might.
+
+**Open questions.** Where samples live (their own database keeps `data.db`, and its
+nightly backup, small, since they can be rebuilt), and whether the worker starts
+after every scan or on demand.
 
 ## Known issues
 
