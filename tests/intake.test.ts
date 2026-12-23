@@ -264,6 +264,9 @@ it("gives a running scan's progress with its job, and to anyone asking the serve
   try {
     const { port } = server.address() as { port: number };
     expect(await (await fetch(`http://127.0.0.1:${port}/api/intake/progress`)).json()).toEqual({ progress: null });
+    // An empty choice is not "the next batch".
+    const none = await fetch(`http://127.0.0.1:${port}/api/intake/stage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ paths: [] }) });
+    expect([none.ok, (await none.json()).error]).toEqual([false, "Choose files to stage."]);
   } finally {
     await new Promise(resolve => server.close(resolve));
     stopPdfWorkers(); // The server starts them for the whole process.
@@ -631,13 +634,29 @@ it("clears the progress of a scan or batch that fails", async () => {
   expect([c.intakeProgress, c.intakeStaging, c.intakePaused]).toEqual([undefined, undefined, undefined]);
 });
 
+it("stages only the chosen files, and says what became of each", async () => {
+  const pdf = (name: string) => makePdf({ pages: [[`Distinct text for ${name}`]] });
+  for (const name of ["A.pdf", "B.pdf", "C.pdf", "D.pdf"]) fs.writeFileSync(path.join(intake, name), pdf(name));
+  await scanIntake(c, config, () => {});
+  fs.rmSync(path.join(intake, "C.pdf"));
+  expect(await stageIntakeBatch(c, config, "me@example.com", { paths: ["D.pdf", "B.pdf", "C.pdf", "Gone.pdf", "B.pdf"], maxFiles: 1 }))
+    .toEqual({ staged: 1, linked: 0, remaining: 3, problems: 0, chosen: { waiting: 2, not_ready: 1 } });
+  expect(["A.pdf", "B.pdf", "C.pdf", "D.pdf"].map(statusOf)).toEqual(["candidate", "staged", "candidate", "candidate"]);
+  // The only file chosen is gone: a problem, not a lack of room.
+  expect(await stageIntakeBatch(c, config, "me@example.com", { paths: ["C.pdf"] })).toMatchObject({ staged: 0, problems: 1, chosen: { waiting: 0 } });
+  await expect(stageIntakeBatch(c, config, "me@example.com", { paths: ["B.pdf"] })).rejects.toThrow(/None of the chosen files are ready/);
+  await expect(stageIntakeBatch(c, config, "me@example.com", { paths: ["D.pdf"], maxFiles: 1 })).rejects.toThrow(/None of the chosen files fit/);
+  await expect(stageIntakeBatch(c, config, "me@example.com", { paths: ["../secret.pdf"] })).rejects.toThrow(/intake list/);
+  expect(statusOf("A.pdf")).toBe("candidate");
+});
+
 it("notes a file that goes just before it is read, and stages the rest", async () => {
   for (const name of ["A.pdf", "B.pdf"]) fs.writeFileSync(path.join(intake, name), makePdf({ pages: [[`Distinct text for ${name}`]] }));
   await scanIntake(c, config, () => {});
   const spy = whenReached("A.pdf", () => fs.rmSync(path.join(intake, "A.pdf")));
   let out: Awaited<ReturnType<typeof stageIntakeBatch>>;
   try { out = await stageIntakeBatch(c, config, "me@example.com"); } finally { spy.mockRestore(); }
-  expect(out).toEqual({ staged: 1, linked: 0, remaining: 0 });
+  expect(out).toEqual({ staged: 1, linked: 0, remaining: 0, problems: 1 });
   expect([statusOf("A.pdf"), statusOf("B.pdf")]).toEqual(["problem", "staged"]);
 });
 

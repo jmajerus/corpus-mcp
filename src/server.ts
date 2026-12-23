@@ -407,6 +407,9 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
 }
 
+/** Room for some thousands of paths ticked on the Intake page. */
+const INTAKE_PATHS_BYTES = 1024 * 1024;
+
 async function readJson(req: http.IncomingMessage, limit = 64 * 1024): Promise<unknown> {
   let size = 0;
   const chunks: Buffer[] = [];
@@ -654,12 +657,16 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     }
     else if (req.method === "POST" && path === "/api/intake/stage") {
       const by = await writer(); if (by === null) return;
-      await readJson(req);
-      sendJson(res, 200, await stageIntakeBatch(c, config, by));
+      const { paths } = (await readJson(req, INTAKE_PATHS_BYTES)) as { paths?: unknown };
+      // An empty choice is refused, not taken as "the next batch".
+      if (paths !== undefined && (!Array.isArray(paths) || !paths.length || paths.some(p => typeof p !== "string"))) {
+        throw new ToolError("Choose files to stage.");
+      }
+      sendJson(res, 200, await stageIntakeBatch(c, config, by, { paths: paths as string[] | undefined }));
     }
     else if (req.method === "POST" && path === "/api/intake/skip") {
       const by = await writer(); if (by === null) return;
-      const body = (await readJson(req)) as { paths?: unknown };
+      const body = (await readJson(req, INTAKE_PATHS_BYTES)) as { paths?: unknown };
       if (!Array.isArray(body.paths) || !body.paths.length || body.paths.some(p => typeof p !== "string")) {
         throw new ToolError("Choose files to leave on the NAS.");
       }
@@ -667,7 +674,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     }
     else if (req.method === "POST" && path === "/api/intake/unskip") {
       const by = await writer(); if (by === null) return;
-      const body = (await readJson(req)) as { paths?: unknown };
+      const body = (await readJson(req, INTAKE_PATHS_BYTES)) as { paths?: unknown };
       if (!Array.isArray(body.paths) || !body.paths.length || body.paths.some(p => typeof p !== "string")) {
         throw new ToolError("Choose files to offer again.");
       }

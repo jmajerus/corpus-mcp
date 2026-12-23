@@ -6,7 +6,7 @@ import { UPLOAD_HTML } from "../src/web/upload.js";
 
 // The progress shown for an intake scan or staging batch, and each staged file's checks, in the pages' own scripts.
 
-type Answer = (url: string, method: string) => unknown;
+type Answer = (url: string, method: string, body?: any) => unknown;
 
 function mount(html: string, url: string, answer: Answer) {
   const errors: unknown[] = [];
@@ -16,7 +16,7 @@ function mount(html: string, url: string, answer: Answer) {
     url: "http://corpus.test" + url, runScripts: "dangerously", virtualConsole,
     beforeParse(window) {
       window.fetch = (async (u: string, init?: RequestInit) => {
-        const body = await answer(String(u), init?.method ?? "GET") ?? { can_write: true, identity: { email: "me@example.com" } };
+        const body = await answer(String(u), init?.method ?? "GET", init?.body ? JSON.parse(String(init.body)) : undefined) ?? { can_write: true, identity: { email: "me@example.com" } };
         return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as Response;
       }) as typeof fetch;
     },
@@ -74,6 +74,41 @@ it("follows a batch from its click to its answer, even before the server has sta
     await until(() => !page.el("stage").disabled);
     expect(page.el("notice").textContent).toMatch(/^Staged 2 files\./);
     expect(page.el("progress").hidden).toBe(true);
+    expect(page.errors).toEqual([]);
+  } finally { page.close(); }
+});
+
+it("stages the ticked files, keeps ticks when more are loaded, and goes back to the next batch without any", async () => {
+  const row = (n: number, status: string) => ({ path: `Book ${n}.pdf`, status, size: 1024, title: "", authors: [], problem: null, book_id: null });
+  const posts: any[] = [];
+  const page = mount(INTAKE_HTML, "/admin/intake", (url, method, body) => {
+    if (method === "POST") { posts.push(body); return { staged: 1, linked: 0, remaining: 2, problems: 1, chosen: { waiting: 1, not_ready: 0 } }; }
+    const q = new URL(url, "http://corpus.test").searchParams, status = q.get("status")!;
+    if (url.startsWith("/api/intake?")) return { ...list(null, status), total: 3, items: q.get("offset") === "0" ? [row(1, status), row(2, status)] : [row(3, status)] };
+  });
+  const boxes = () => [...page.doc.querySelectorAll("#rows input")] as HTMLInputElement[];
+  const all = () => page.el("all") as unknown as HTMLInputElement;
+  try {
+    await until(() => !page.el("stage").disabled);
+    boxes()[1].click();
+    expect(page.el("stage").textContent).toBe("Stage 1 selected (1.0 KB)");
+    expect(all().indeterminate).toBe(true);
+    page.el("more").click();
+    await until(() => boxes().length === 3);
+    expect(boxes().map(b => b.checked)).toEqual([false, true, false]);
+    all().click();
+    expect(page.el("stage").textContent).toMatch(/^Stage 3 selected/);
+    page.el("stage").click();
+    await until(() => page.el("stage").textContent === "Stage next batch" && !page.el("stage").disabled);
+    expect(page.el("notice").textContent).toMatch(/^Staged 1 file\. .*1 file could not be staged; see Damaged or DRM\. There was no room for 1 file you selected\.$/);
+    page.el("stage").click();
+    await until(() => posts.length === 2 && !page.el("stage").disabled);
+    expect(posts).toEqual([{ paths: ["Book 1.pdf", "Book 2.pdf", "Book 3.pdf"] }, {}]);
+    // A ticked file that can't be staged doesn't start the next batch instead.
+    (page.doc.querySelector('[data-status="problem"]') as HTMLButtonElement).click();
+    await until(() => boxes().length === 2 && page.doc.querySelector("#rows")!.textContent!.includes("Damaged"));
+    boxes()[0].click();
+    expect(page.el("stage").disabled).toBe(true);
     expect(page.errors).toEqual([]);
   } finally { page.close(); }
 });

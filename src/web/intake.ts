@@ -29,10 +29,10 @@ export const INTAKE_HTML = page({
   <button type="button" id="skip" disabled>Leave selected on the NAS</button>
   <button type="button" id="unskip" disabled hidden>Offer selected again</button>
 </div>
-<div class="scroll"><table><thead><tr><th></th><th>File</th><th>Title</th><th class="num">Size</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th><input type="checkbox" id="all" aria-label="Select all files shown"></th><th>File</th><th>Title</th><th class="num">Size</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
 <button type="button" class="more" id="more" hidden>Load more</button>`,
   script: `
-let statusFilter = "candidate", offset = 0, items = [], total = 0, canWrite = false, enabled = false, counts = {}, busy = false, staging = false, progressTimer = null;
+let statusFilter = "candidate", offset = 0, items = [], total = 0, canWrite = false, enabled = false, counts = {}, picked = new Set(), busy = false, staging = false, progressTimer = null;
 const STATUS_LABELS = {
   candidate: "Ready to review", present: "Already in the library", staged: "Staged for upload",
   applied: "Added", skipped: "Left on the NAS", problem: "Damaged or DRM", too_large: "Too large",
@@ -63,7 +63,7 @@ function renderRows() {
     body.innerHTML = '<tr><td colspan="5" class="empty">' + (enabled ? "Nothing in this list." : "Intake is off.") + "</td></tr>";
   } else {
     body.innerHTML = items.map((row) => "<tr><td>" +
-      (selectable(row) ? '<input type="checkbox" data-path="' + esc(row.path) + '" aria-label="Select ' + esc(row.path) + '">' : "") +
+      (selectable(row) ? '<input type="checkbox" data-path="' + esc(row.path) + '" aria-label="Select ' + esc(row.path) + '"' + (picked.has(row.path) ? " checked" : "") + ">" : "") +
       '</td><td class="path">' + esc(row.path) + "</td><td>" + esc(row.title || "") +
       (row.authors && row.authors.length ? '<br><span class="note">' + esc(row.authors.join(", ")) + "</span>" : "") +
       (row.problem ? '<br><span class="warning">' + esc(row.problem) + "</span>" : "") +
@@ -81,7 +81,14 @@ function renderRows() {
   renderStart();
 }
 function renderStart() {
-  document.getElementById("stage").disabled = !canWrite || !enabled || busy || !(counts.candidate > 0);
+  const chosen = items.filter((row) => picked.has(row.path)), stage = document.getElementById("stage");
+  stage.textContent = chosen.length ? "Stage " + num(chosen.length) + " selected (" + bytes(chosen.reduce((sum, row) => sum + row.size, 0)) + ")" : "Stage next batch";
+  // Ticked files that can't be staged don't fall back to the next batch.
+  stage.disabled = !canWrite || !enabled || busy || !(counts.candidate > 0) || chosen.some((row) => row.status !== "candidate");
+  const all = document.getElementById("all"), choices = items.filter(selectable);
+  all.disabled = !choices.length;
+  all.checked = choices.length > 0 && chosen.length === choices.length;
+  all.indeterminate = chosen.length > 0 && !all.checked;
   document.getElementById("scan").disabled = !canWrite || !enabled || busy;
 }
 
@@ -111,6 +118,7 @@ async function load(reset) {
   counts = data.counts || {};
   total = data.total || 0;
   items = reset ? data.items : items.concat(data.items);
+  if (reset) picked.clear();
   document.getElementById("off").hidden = data.enabled;
   const err = document.getElementById("root-error");
   err.hidden = !data.error;
@@ -133,6 +141,16 @@ document.getElementById("filters").addEventListener("click", (e) => {
   statusFilter = button.dataset.status;
   load(true);
 });
+document.getElementById("rows").addEventListener("change", (e) => {
+  const path = e.target.getAttribute("data-path");
+  if (path === null) return;
+  if (e.target.checked) picked.add(path); else picked.delete(path);
+  renderStart();
+});
+document.getElementById("all").addEventListener("change", (e) => {
+  picked = new Set(e.target.checked ? items.filter(selectable).map((row) => row.path) : []);
+  renderRows();
+});
 document.getElementById("q").addEventListener("change", () => load(true));
 document.getElementById("more").addEventListener("click", () => { offset += 50; load(false); });
 document.getElementById("scan").addEventListener("click", async () => {
@@ -143,20 +161,26 @@ document.getElementById("scan").addEventListener("click", async () => {
 });
 document.getElementById("stage").addEventListener("click", async () => {
   const notice = document.getElementById("notice");
+  const paths = [...picked];
   notice.textContent = "Staging…";
   staging = true;
   showProgress(null);
   try {
-    const out = await post("/api/intake/stage", {}).finally(() => { staging = false; });
+    const out = await post("/api/intake/stage", paths.length ? { paths } : {}).finally(() => { staging = false; });
     notice.textContent = out.staged
       ? "Staged " + num(out.staged) + " file" + (out.staged === 1 ? "" : "s") + ". Review them on the Upload page, then preview and apply."
       : "No new files were copied.";
+    const files = (n) => num(n) + " file" + (n === 1 ? "" : "s"), chosen = out.chosen || {};
+    if (out.linked) notice.textContent += " " + files(out.linked) + (out.linked === 1 ? " was" : " were") + " already staged under another name.";
+    if (out.problems) notice.textContent += " " + files(out.problems) + " could not be staged; see Damaged or DRM.";
+    if (chosen.waiting && !out.stopped) notice.textContent += " There was no room for " + files(chosen.waiting) + " you selected.";
+    if (chosen.not_ready) notice.textContent += " " + files(chosen.not_ready) + " you selected " + (chosen.not_ready === 1 ? "was" : "were") + " no longer ready.";
     if (out.stopped) notice.textContent += " " + out.stopped;
     await load(true);
   } catch (e) { notice.textContent = ""; toast(e.message); pollProgress(); }
 });
 document.getElementById("skip").addEventListener("click", async () => {
-  const paths = [...document.querySelectorAll("#rows input:checked")].map((box) => box.getAttribute("data-path"));
+  const paths = [...picked];
   if (!paths.length) { toast("Select files to leave on the NAS."); return; }
   try {
     const out = await post("/api/intake/skip", { paths });
@@ -166,7 +190,7 @@ document.getElementById("skip").addEventListener("click", async () => {
 });
 
 document.getElementById("unskip").addEventListener("click", async () => {
-  const paths = [...document.querySelectorAll("#rows input:checked")].map((box) => box.getAttribute("data-path"));
+  const paths = [...picked];
   if (!paths.length) { toast("Select files to offer again."); return; }
   try {
     const out = await post("/api/intake/unskip", { paths });
