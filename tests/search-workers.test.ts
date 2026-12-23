@@ -68,3 +68,25 @@ it("ranks without the place index, for an index not refreshed since it was added
   db.exec("DROP INDEX passages_place");
   expect(searchWithShares(c, { query: "common" })).toEqual(before);
 });
+
+it("reads one state of the index, though a refresh commits between ranking and snippets", () => {
+  const before = searchWithShares(c, { query: "common", per_book: 0 });
+  const reader = openDatabase(path.join(root, "corpus.db"), { readonly: true });
+  const prepare = reader.prepare.bind(reader);
+  let refreshed = false;
+  reader.prepare = ((sql: string) => {
+    if (sql.includes("snippet(") && !refreshed) {
+      refreshed = true;
+      db.exec("DELETE FROM passages");
+    }
+    return prepare(sql);
+  }) as typeof reader.prepare;
+  try {
+    expect(searchWithShares({ ...c, db: reader }, { query: "common", per_book: 0 })).toEqual(before);
+    expect(refreshed).toBe(true);
+    // The next search sees the refresh.
+    expect(searchWithShares({ ...c, db: reader }, { query: "common" }).result.count).toBe(0);
+  } finally {
+    reader.close();
+  }
+});

@@ -19,9 +19,14 @@ export interface RankedPage { rows: RankedRow[]; hasMore: boolean; books: BookSh
 
 /**
  * Ranks every match and returns one page of them. The slow part of a search: a common word can match a
- * large part of the library, and SQLite can't be interrupted while it sorts.
+ * large part of the library, and SQLite can't be interrupted while it sorts. One transaction covers all
+ * its reads: a refresh replaces a book's passages, and can commit between ranking and reading the page.
  */
-export function rankPage(db: DB, { where, params, offset, limit, perBook }: RankTask): RankedPage {
+export function rankPage(db: DB, task: RankTask): RankedPage {
+  return db.transaction(() => readPage(db, task))();
+}
+
+function readPage(db: DB, { where, params, offset, limit, perBook }: RankTask): RankedPage {
   // passages_place has a passage's place without its text, so ranking doesn't read the matches' text from
   // disk. SQLite prefers the table unless told; an index not refreshed since it was added doesn't have it.
   const place = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'passages_place'").get() ? "INDEXED BY passages_place" : "";
