@@ -7,6 +7,7 @@ import { type CitekeyBlocker, DEFAULT_PRESET, type PresetName, calibreNames, fol
 import { bookEditors, sameName } from "./creator-roles.js";
 import { type DataStore, type PinnedCitekey, allPinned, pinnedByKey, pinnedByUuid, recordChanges } from "./data.js";
 import type { DB } from "./db.js";
+import { MAX_PER_BOOK, isPerBook, searchSettings } from "./search-settings.js";
 import { type BookFormat, openBook } from "./extract.js";
 import { type IsbnCandidate, validIsbn } from "./isbn.js";
 import { labelView } from "./label-source.js";
@@ -260,13 +261,26 @@ export function searchQuery(query: string): { match: string; dropped: string[] }
 
 export interface SearchArgs {
   query: string; book_id?: string; library?: string; shelf?: string; tag?: string; author?: string; limit?: number; offset?: number; advanced?: boolean;
+  /** Passages of one book ranked at full strength; 0 for no cap. Default: the setting on /admin/search. */
+  per_book?: number;
 }
 
+/** One book on a page of results: passages shown, those it would have had with no cap, and all it has that match. */
+export interface BookShare { book_id: string; title: string; shown: number; uncapped: number; matches: number }
+
 export function searchCorpus(c: Corpus, args: SearchArgs) {
+  return searchWithShares(c, args).result;
+}
+
+/** A search, with how its page is shared between books: for the journal and /admin/search, not for agents. */
+export function searchWithShares(c: Corpus, args: SearchArgs) {
+  if (args.per_book !== undefined && !isPerBook(args.per_book)) throw new ToolError(`per_book must be a whole number from 0 (no cap) to ${MAX_PER_BOOK}.`);
   const limit = Math.min(Math.max(args.limit ?? 10, 1), 50);
   const offset = Math.max(Math.trunc(args.offset ?? 0), 0);
   const { match, dropped } = args.advanced ? { match: args.query, dropped: [] } : searchQuery(args.query);
   const bookId = args.book_id ? getBook(c, args.book_id).id : undefined;
+  // Within one book there is nothing to share the page with.
+  const perBook = bookId ? 0 : args.per_book ?? searchSettings(c.data).per_book;
   const where = ["passages_fts MATCH @match", "b.status = 'indexed'"];
   if (bookId) where.push("b.id = @book_id");
   if (args.library) where.push("b.library = @library");
@@ -279,11 +293,17 @@ export function searchCorpus(c: Corpus, args: SearchArgs) {
   };
 
   // The same file can sit in more than one library; keep its best-ranked hit only. Collapsing the
-  // copies in SQL keeps offset exact, and one row past the page says whether there are more.
-  let page: { passage_id: number }[];
+  // copies in SQL keeps offset exact. A book's matches past the cap rank after every other book's, so
+  // paging still reaches them all; applying the cap here takes one pass, where SQL would sort three times. The
+  // rows are streamed, keeping only those the page can need: a common word can match a great many.
+  let ids: number[];
+  let uncappedIds: number[];
+  let hasMore: boolean;
+  const matches = new Map<string, number>();
+  const fileOf = new Map<number, string>();
   let rows: (PageRow & BookRow & { passage_id: number; ord: number; snippet: string })[];
   try {
-    page = c.db.prepare(`
+    const ranked = c.db.prepare(`
       WITH hits AS (
         SELECT x.id AS passage_id, coalesce(b.sha256, b.id) AS file, x.page_index, x.ord,
                bm25(passages_fts) AS rank
@@ -292,13 +312,27 @@ export function searchCorpus(c: Corpus, args: SearchArgs) {
         JOIN books b ON b.id = x.book_id
         WHERE ${where.join(" AND ")}
       ), firsts AS (
-        SELECT passage_id, rank,
+        SELECT passage_id, file, rank,
                row_number() OVER (PARTITION BY file, page_index, ord ORDER BY rank, passage_id) AS copy
         FROM hits
       )
-      SELECT passage_id FROM firsts WHERE copy = 1 ORDER BY rank, passage_id
-      LIMIT @take OFFSET @offset`).all({ ...params, take: limit + 1, offset }) as typeof page;
-    const ids = page.slice(0, limit).map((r) => r.passage_id);
+      SELECT passage_id, file FROM firsts WHERE copy = 1 ORDER BY rank, passage_id`).raw().iterate(params) as IterableIterator<[number, string]>;
+    const end = offset + limit;
+    const within: number[] = [], past: number[] = [];
+    uncappedIds = [];
+    let total = 0;
+    for (const [id, file] of ranked) {
+      const nth = (matches.get(file) ?? 0) + 1;
+      matches.set(file, nth);
+      const list = perBook && nth > perBook ? past : within;
+      const uncapped = total >= offset && total < end;
+      if (uncapped) uncappedIds.push(id);
+      if (list.length < end) list.push(id);
+      if (uncapped || list.at(-1) === id) fileOf.set(id, file);
+      total++;
+    }
+    ids = [...within, ...past].slice(offset, end);
+    hasMore = total > end;
     // Snippets only for the page's passages, not every match.
     rows = ids.length ? c.db.prepare(`
       SELECT b.*, x.id AS passage_id, x.page_index, x.ord, p.label, p.section_path,
@@ -331,23 +365,35 @@ export function searchCorpus(c: Corpus, args: SearchArgs) {
     /** Deprecated: file_page's old name, for one release. */
     page: row.page_index + 1,
     section: row.section_path,
+    book_matches: matches.get(fileOf.get(row.passage_id)!)!,
     snippet: row.snippet,
   }));
-  const hasMore = page.length > limit;
-  return { query: match, ...(dropped.length ? { dropped_words: dropped } : {}), offset, count: results.length, has_more: hasMore, next_offset: hasMore ? offset + limit : null, results };
+  const shares = new Map<string, BookShare>();
+  const bookOf = c.db.prepare("SELECT b.id AS book_id, b.title FROM passages x JOIN books b ON b.id = x.book_id WHERE x.id = ?");
+  const share = (id: number) => {
+    const file = fileOf.get(id)!;
+    if (!shares.has(file)) shares.set(file, { ...(bookOf.get(id) as { book_id: string; title: string }), shown: 0, uncapped: 0, matches: matches.get(file)! });
+    return shares.get(file)!;
+  };
+  for (const id of ids) share(id).shown++;
+  for (const id of uncappedIds) share(id).uncapped++;
+  const result = { query: match, ...(dropped.length ? { dropped_words: dropped } : {}), offset, count: results.length, has_more: hasMore, next_offset: hasMore ? offset + limit : null, per_book: perBook, results };
+  return { result, books: [...shares.values()] };
 }
 
 /**
  * One journal line per search, to find the searches that go wrong: little or nothing found, or the
- * wrong sense of a stemmed word. The query is logged as given and as searched.
+ * wrong sense of a stemmed word. The query is logged as given and as searched. books says which books
+ * filled the page, as [shown, without a cap, all matches], to find the ones that crowd results.
  */
-export function searchLogLine(args: SearchArgs, outcome: ReturnType<typeof searchCorpus> | unknown, ms: number): string {
+export function searchLogLine(args: SearchArgs, outcome: ReturnType<typeof searchCorpus> | unknown, ms: number, books?: BookShare[]): string {
   const { query, ...filters } = args;
   const result = outcome && typeof outcome === "object" && "results" in outcome ? outcome as ReturnType<typeof searchCorpus> : undefined;
   return `search ${JSON.stringify({
     query, ...filters,
     ...(result
-      ? { match: result.query, ...(result.dropped_words ? { dropped: result.dropped_words } : {}), count: result.count, has_more: result.has_more }
+      ? { match: result.query, ...(result.dropped_words ? { dropped: result.dropped_words } : {}), count: result.count, has_more: result.has_more, per_book: result.per_book,
+        ...(books ? { books: Object.fromEntries(books.map((b) => [b.book_id, [b.shown, b.uncapped, b.matches]])) } : {}) }
       : { error: outcome instanceof Error ? outcome.message : String(outcome) }),
     ms: Math.round(ms),
   })}`;

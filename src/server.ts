@@ -28,6 +28,8 @@ import { adminBook, adminBooks, adminCategories, adminCitekeys, oneOf } from "./
 import { markBookEditors } from "./creator-roles.js";
 import { CALIBRE_FILLS, applyEditorFills, enrichmentReport } from "./enrichment.js";
 import { ENRICHMENT_HTML } from "./web/enrichment.js";
+import { SEARCH_HTML } from "./web/search.js";
+import { MAX_PER_BOOK, isPerBook, searchSettings, setPerBook } from "./search-settings.js";
 import { type Config, loadConfig } from "./config.js";
 import { JOB_KINDS, type JobCommands, type JobKind, type JobMode, JobRunner, systemCommands } from "./jobs.js";
 import { openDataStore, queryChanges } from "./data.js";
@@ -67,7 +69,7 @@ import { type PublicStore, snapshotReader } from "./public/store.js";
 import { ZoteroSync, commitPin, linkZotero, zoteroCiteInfo, zoteroReport } from "./zotero.js";
 import {
   type BookRow, type Corpus, ToolError, citePassage, corpusStatus, listBooks, listShelves, listTags, pinCitekey, readBook, renderPageAsync,
-  getBook, searchCorpus, searchLogLine, tagCleanupPlan, unpinCitekey,
+  getBook, searchLogLine, searchWithShares, tagCleanupPlan, unpinCitekey,
 } from "./tools.js";
 
 const VERSION = "0.2.0";
@@ -133,7 +135,7 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
 
   server.registerTool("search_corpus", {
     title: "Search book text",
-    description: "Full-text search over the text of every indexed book. Returns ranked passages with book id, file_page (the position in the file, for read_book and cite_passage), page_kind (\"pdf_page\", or \"location\" for EPUB/MOBI, whose file_page is a reading location and nothing to cite), page_label (the printed page number to cite, PDF only), section, the book's shelves, and a snippet with matches in «». Copies of one file in several libraries count once. has_more says whether more results follow; pass next_offset as offset for them. page repeats file_page under its old name, for one release. Words are ANDed and match their other forms (network finds networks, networking); common words such as the, of and and are dropped unless quoted (dropped_words lists them); put a phrase in double quotes; end a word with * for a prefix match.",
+    description: "Full-text search over the text of every indexed book. Returns ranked passages with book id, file_page (the position in the file, for read_book and cite_passage), page_kind (\"pdf_page\", or \"location\" for EPUB/MOBI, whose file_page is a reading location and nothing to cite), page_label (the printed page number to cite, PDF only), section, the book's shelves, and a snippet with matches in «». Copies of one file in several libraries count once. So that one book can't fill the page, each book's matches past per_book rank after the other books'; book_matches is how many passages of that book match in all (search it with book_id to see them). has_more says whether more results follow; pass next_offset as offset for them. page repeats file_page under its old name, for one release. Words are ANDed and match their other forms (network finds networks, networking); common words such as the, of and and are dropped unless quoted (dropped_words lists them); put a phrase in double quotes; end a word with * for a prefix match.",
     inputSchema: {
       query: z.string().min(1).describe('Words or "quoted phrases" to find'),
       book_id: bookId.optional().describe("Search within one book"),
@@ -143,14 +145,15 @@ export function createServer(c: Corpus, options: ServerOptions = {}): McpServer 
       author: z.string().optional().describe("Limit to books whose author contains this text"),
       limit: z.number().int().min(1).max(50).optional().describe("Results to return (default 10)"),
       offset: z.number().int().min(0).optional().describe("Results to skip, for the next page: the previous result's next_offset (default 0)"),
+      per_book: z.number().int().min(0).max(MAX_PER_BOOK).optional().describe("Passages per book before its further matches rank after other books'. Omit for the owner's default; 1 to survey many books, higher or 0 (no cap) when depth in the best book matters more. Keep it the same while paging. Ignored with book_id"),
       advanced: z.boolean().optional().describe("Pass query to SQLite FTS5 unchanged (OR, NOT, NEAR(), column filters)"),
     },
     annotations: { title: "Search book text", ...readOnly },
   }, (args) => run(() => {
     const started = performance.now();
     try {
-      const result = searchCorpus(c, args);
-      console.error(searchLogLine(args, result, performance.now() - started));
+      const { result, books } = searchWithShares(c, args);
+      console.error(searchLogLine(args, result, performance.now() - started, books));
       return json(result);
     } catch (error) {
       console.error(searchLogLine(args, error, performance.now() - started));
@@ -485,7 +488,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     const pages: Record<string, string> = {
       "/admin/upload": UPLOAD_HTML, "/admin/intake": INTAKE_HTML, "/admin/open-books": OPEN_BOOKS_HTML, "/admin/health": HEALTH_HTML, "/admin/duplicates": DUPLICATES_HTML, "/admin": DASHBOARD_HTML, "/admin/books": BOOKS_HTML, "/admin/categories": CATEGORIES_HTML, "/admin/citekeys": CITEKEYS_HTML,
       "/admin/proposals": PROPOSALS_HTML, "/admin/shelves": SHELVES_HTML, "/admin/jobs": JOBS_HTML, "/admin/changes": CHANGES_HTML,
-      "/admin/zotero": ZOTERO_HTML, "/admin/enrichment": ENRICHMENT_HTML, "/admin/taxonomy": TAXONOMY_HTML, "/admin/about": ABOUT_HTML,
+      "/admin/zotero": ZOTERO_HTML, "/admin/enrichment": ENRICHMENT_HTML, "/admin/taxonomy": TAXONOMY_HTML, "/admin/about": ABOUT_HTML, "/admin/search": SEARCH_HTML,
     };
     const bookPath = path.match(/^\/api\/books\/([^/]+)(\/categories|\/citekey|\/editors|\/pages|\/quotes|\/metadata|\/metadata-preview|\/cover)?$/);
     const adjustPath = path.match(/^\/api\/books\/([^/]+)\/quotes\/(\d+)$/);
@@ -612,6 +615,21 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       const body = (await readJson(req)) as { path?: unknown };
       if (typeof body.path !== "string" || !body.path) throw new ToolError("Name the folder to stage.");
       sendJson(res, 200, stageHealthFolder(c, config, body.path, by));
+    }
+    else if (req.method === "GET" && path === "/api/search/settings") sendJson(res, 200, searchSettings(c.data));
+    else if (req.method === "POST" && path === "/api/search/settings") {
+      const by = await writer(); if (by === null) return;
+      const { per_book } = (await readJson(req)) as { per_book?: unknown };
+      if (!isPerBook(per_book)) throw new ToolError(`per_book must be a whole number from 0 (no cap) to ${MAX_PER_BOOK}.`);
+      sendJson(res, 200, setPerBook(c.data, per_book, by));
+    }
+    else if (req.method === "GET" && path === "/api/search") {
+      // A trial search for /admin/search; not logged, so the journal keeps only real ones.
+      const p = url.searchParams, number = (name: string) => (p.get(name) ? Number(p.get(name)) : undefined);
+      const limit = number("limit");
+      if (limit !== undefined && !Number.isInteger(limit)) throw new ToolError("limit must be a whole number.");
+      const { result, books } = searchWithShares(c, { query: p.get("q") ?? "", per_book: number("per_book"), limit });
+      sendJson(res, 200, { ...result, books });
     }
     else if (req.method === "GET" && path === "/api/enrichment") sendJson(res, 200, enrichmentReport(c, config));
     else if (req.method === "POST" && path === "/api/enrichment/fill") {

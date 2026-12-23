@@ -6,7 +6,7 @@
 
 import { FAVICON_LINK } from "./favicon.js";
 
-export type NavKey = "upload" | "intake" | "open-books" | "duplicates" | "health" | "dashboard" | "books" | "quotes" | "categories" | "taxonomy" | "citekeys" | "proposals" | "shelves" | "jobs" | "changes" | "zotero" | "enrichment" | "about";
+export type NavKey = "upload" | "intake" | "open-books" | "duplicates" | "health" | "dashboard" | "books" | "quotes" | "categories" | "taxonomy" | "citekeys" | "proposals" | "shelves" | "jobs" | "changes" | "zotero" | "enrichment" | "search" | "about";
 
 const NAV: [NavKey, string, string][] = [
   ["dashboard", "Dashboard", "/admin"],
@@ -22,6 +22,7 @@ const NAV: [NavKey, string, string][] = [
   ["citekeys", "Citekeys", "/admin/citekeys"],
   ["zotero", "Zotero", "/admin/zotero"],
   ["enrichment", "Metadata", "/admin/enrichment"],
+  ["search", "Search", "/admin/search"],
   ["proposals", "Proposals", "/admin/proposals"],
   ["shelves", "Shelves", "/admin/shelves"],
   ["jobs", "Jobs", "/admin/jobs"],
