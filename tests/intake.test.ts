@@ -264,7 +264,10 @@ it("gives a running scan's progress with its job, and to anyone asking the serve
   try {
     const { port } = server.address() as { port: number };
     expect(await (await fetch(`http://127.0.0.1:${port}/api/intake/progress`)).json()).toEqual({ progress: null });
-  } finally { await new Promise(resolve => server.close(resolve)); }
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    stopPdfWorkers(); // The server starts them for the whole process.
+  }
 });
 
 it("clears the ledger when the intake directory changes, even if path, size, and mtime match", async () => {
