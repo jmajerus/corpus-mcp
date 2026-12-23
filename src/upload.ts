@@ -827,10 +827,11 @@ export async function stagedLookupsSettled(): Promise<void> {
 /**
  * Whether the draft's authors are still the names guessed from the pages, and the catalogue's are others.
  * The same people in another order, or with other accents or spacing, are no reason to replace them.
+ * Editors a person named keep the guess; an empty list doesn't, since the upload page sends one with every save.
  */
 function wrongGuess(rec: StagedUploadRecord, names: string[]): boolean {
   const { extracted, draft } = rec;
-  if (!extracted.authors_guessed || draft.editors !== undefined || JSON.stringify(draft.authors) !== JSON.stringify(extracted.authors)) return false;
+  if (!extracted.authors_guessed || draft.editors?.length || JSON.stringify(draft.authors) !== JSON.stringify(extracted.authors)) return false;
   const people = (list: string[]) => JSON.stringify(list.map(squash).sort());
   return people(draft.authors) !== people(names);
 }

@@ -202,6 +202,8 @@ describe("staging a file with an ISBN", () => {
     const a = stageUpload(c, config, "Towards Interoperable Research Infrastructures.pdf", guessed("One file."));
     const b = stageUpload(c, config, "Towards Interoperable Research Infrastructures 2.pdf", guessed("Another file."));
     expect(a.draft.authors).toEqual(["Kelly Oliver"]);
+    // As the upload page saves a changed tag: with the authors and editors as they were.
+    updateStagedUpload(c, config, a.id, { tags: ["Surgery"], authors: ["Kelly Oliver"], editors: [] });
     updateStagedUpload(c, config, b.id, { authors: ["Ada Lovelace"] });
     await stagedLookupsSettled();
     const items = listStagedUploads(c, config).items;
