@@ -583,3 +583,31 @@ it("notes a file that goes just before it is read, and stages the rest", async (
   expect(out).toEqual({ staged: 1, linked: 0, remaining: 0 });
   expect([statusOf("A.pdf"), statusOf("B.pdf")]).toEqual(["problem", "staged"]);
 });
+
+it("scans without holding the server's thread, and finds the same as in place", async () => {
+  fs.mkdirSync(path.join(intake, "Vendor"));
+  fs.writeFileSync(path.join(intake, "Vendor", "Guide.epub"), makeEpub("Guide to the Batch", [{ title: "One", paragraphs: ["Embedded title."] }]));
+  fs.writeFileSync(path.join(intake, "Vendor", "Broken.epub"), "not a zip");
+  fs.writeFileSync(path.join(intake, "Already.pdf"), indexedPdf);
+  fs.writeFileSync(path.join(intake, "New.pdf"), makePdf({ pages: [["New words"]] }));
+  fs.writeFileSync(path.join(intake, "Fake.pdf"), "plain text");
+  fs.writeFileSync(path.join(intake, "Empty.epub"), "");
+  const rows = () => c.data.prepare("SELECT path, size, sha256, status, title, authors, problem, book_id FROM intake_files ORDER BY path").all();
+  const sync = (["statSync", "realpathSync", "readdirSync", "openSync", "readFileSync"] as const).map(name => vi.spyOn(fs, name));
+  await scanIntake(c, config, () => {});
+  const inPlace = rows();
+  expect(inPlace.map((r: any) => [r.path, r.status, r.title])).toEqual([
+    ["Already.pdf", "present", "Already"], ["Empty.epub", "problem", "Empty"], ["Fake.pdf", "problem", "Fake"], ["New.pdf", "candidate", "New"],
+    ["Vendor/Broken.epub", "problem", "Broken"], ["Vendor/Guide.epub", "candidate", "Guide to the Batch"],
+  ]);
+  c.data.prepare("DELETE FROM intake_files").run();
+  for (const spy of sync) spy.mockClear();
+  usePdfWorkers();
+  try {
+    await scanIntake(c, config, () => {});
+    // On this thread, only the check of the directory itself touches it synchronously.
+    const touched = sync.flatMap(spy => spy.mock.calls.map(call => String(call[0]))).filter(file => file.startsWith(fs.realpathSync(intake) + path.sep));
+    expect(touched).toEqual([]);
+  } finally { stopPdfWorkers(); for (const spy of sync) spy.mockRestore(); }
+  expect(rows()).toEqual(inPlace);
+});

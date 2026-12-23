@@ -541,7 +541,8 @@ async function incomingFile(config: Config): Promise<string> {
   return path.join(dir, `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`);
 }
 
-const readUpload = async (task: ReadUploadTask): Promise<ReadUploadResult> =>
+/** Reads a file in the worker thread (the server), or here (the CLI and tests). */
+export const readUpload = async (task: ReadUploadTask): Promise<ReadUploadResult> =>
   await (pdfWorkers()?.upload.run<ReadUploadResult>(task) ?? readUploadFile(task));
 
 /** stageUpload for the server: the file is written and read off the main thread. */

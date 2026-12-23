@@ -1413,8 +1413,9 @@ copy of the reading and matching rules.
 1. **Staging off the main thread.** Built 2026-12-23 for intake batches and browser
    uploads: `src/upload-worker.ts` reads, hashes and copies each file into
    `uploads-incoming/`, and the server renames it into staging and records it. Still
-   on the main thread: staging an open book or a Library health folder, and the
-   scan's own walk and header reads.
+   on the main thread: staging an open book or a Library health folder. The scan's
+   folder walk waits for the NAS without holding the thread, and it reads EPUB and
+   Kindle files in the same worker, once each instead of twice.
 2. **Page samples.** For each candidate, the text of the pages that
    `extractUploadMetadata` reads (a PDF's first 20 and last 2), its embedded
    metadata, and the version of the extraction. Keyed by SHA-256, so a moved or

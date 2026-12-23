@@ -544,7 +544,12 @@ export interface ReadUploadResult { sha256: string; size: number; read: UploadFi
 
 export function readUploadData(data: Buffer, ext: UploadExtension, filename: string): UploadFileRead {
   const sniff = sniffUpload(data, ext);
-  return { sniff, extracted: extractUploadMetadata(data, ext, filename, sniff.problem) };
+  try {
+    return { sniff, extracted: extractUploadMetadata(data, ext, filename, sniff.problem) };
+  } catch {
+    // Metadata too damaged to parse is no reason to refuse the file: like one with a problem, it gets its name's title.
+    return { sniff, extracted: extractUploadMetadata(data, ext, filename, "unreadable") };
+  }
 }
 
 /**
