@@ -23,8 +23,8 @@ let runners: Runners | null = null;
 
 /**
  * Switches MuPDF work to worker threads: one for content profiles, which run in the background and may take
- * a while, one for page renders, which a person waits for, and one for files being staged, which also reads
- * them from the NAS. Called by the HTTP server at startup.
+ * a while, one for page renders, which a person waits for, and one for files being staged or scanned,
+ * which also reads them from the NAS. Called by the HTTP server at startup.
  */
 export function usePdfWorkers(options: { profileTimeoutMs?: number; renderTimeoutMs?: number; uploadTimeoutMs?: number } = {}): void {
   runners ??= { profile: new PdfRunner(options.profileTimeoutMs ?? 120_000), render: new PdfRunner(options.renderTimeoutMs ?? 30_000),

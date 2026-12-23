@@ -13,7 +13,7 @@ import {
   UPLOAD_EXTENSIONS,
   type UploadExtension,
   clearStagedUploads,
-  extractUploadMetadata,
+  readUpload,
   removeStagedUpload,
   sniffUpload,
   stageFile,
@@ -124,31 +124,33 @@ function hashFile(file: string): Promise<string> {
   });
 }
 
-function readHead(file: string, bytes: number): Buffer {
-  const fd = fs.openSync(file, "r");
+async function readHead(file: string, bytes: number): Promise<Buffer> {
+  const handle = await fs.promises.open(file, "r");
   try {
-    const buf = Buffer.alloc(bytes);
-    const got = fs.readSync(fd, buf, 0, bytes, 0);
-    return buf.subarray(0, got);
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(bytes), 0, bytes, 0);
+    return buffer.subarray(0, bytesRead);
   } finally {
-    fs.closeSync(fd);
+    await handle.close();
   }
 }
 
 interface WalkedFile { rel: string; real: string; size: number; mtimeMs: number; ext: UploadExtension }
 
-/** Ebook files under root. Directory symlinks are not followed. A symlink whose target leaves root is ignored. */
-export function walkIntake(root: string): { files: WalkedFile[]; outside: number; unreadable: number } {
+/**
+ * Ebook files under root. Directory symlinks are not followed. A symlink whose target leaves root is ignored.
+ * Each call is awaited: root is a network share, where a folder not looked at lately takes many seconds.
+ */
+export async function walkIntake(root: string): Promise<{ files: WalkedFile[]; outside: number; unreadable: number }> {
   const files: WalkedFile[] = [];
   let outside = 0;
   let unreadable = 0;
   const seenDirs = new Set<string>();
-  try { seenDirs.add(fs.realpathSync(root)); } catch { seenDirs.add(root); }
+  try { seenDirs.add(await fs.promises.realpath(root)); } catch { seenDirs.add(root); }
   const queue = [root];
-  const queueDir = (full: string, name: string) => {
+  const queueDir = async (full: string, name: string): Promise<void> => {
     if (name.startsWith("_")) return;
     let real: string;
-    try { real = fs.realpathSync(full); } catch { unreadable++; return; }
+    try { real = await fs.promises.realpath(full); } catch { unreadable++; return; }
     if (!inside(root, real)) { outside++; return; }
     if (seenDirs.has(real)) return;
     seenDirs.add(real);
@@ -158,7 +160,7 @@ export function walkIntake(root: string): { files: WalkedFile[]; outside: number
     const dir = queue.pop()!;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
       unreadable++;
       continue;
@@ -168,11 +170,11 @@ export function walkIntake(root: string): { files: WalkedFile[]; outside: number
       const full = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) {
         let real: string;
-        try { real = fs.realpathSync(full); } catch { unreadable++; continue; }
+        try { real = await fs.promises.realpath(full); } catch { unreadable++; continue; }
         if (!inside(root, real)) { outside++; continue; }
         let st: fs.Stats;
-        try { st = fs.statSync(real); } catch { unreadable++; continue; }
-        if (st.isDirectory()) { queueDir(full, entry.name); continue; }
+        try { st = await fs.promises.stat(real); } catch { unreadable++; continue; }
+        if (st.isDirectory()) { await queueDir(full, entry.name); continue; }
         const ext = uploadExt(entry.name);
         if (!ext || !st.isFile()) continue;
         const rel = path.relative(root, full).split(path.sep).join("/");
@@ -181,14 +183,14 @@ export function walkIntake(root: string): { files: WalkedFile[]; outside: number
         continue;
       }
       if (entry.isDirectory()) {
-        queueDir(full, entry.name);
+        await queueDir(full, entry.name);
         continue;
       }
       if (!entry.isFile()) continue;
       const ext = uploadExt(entry.name);
       if (!ext) continue;
       let st: fs.Stats;
-      try { st = fs.statSync(full); } catch { unreadable++; continue; }
+      try { st = await fs.promises.stat(full); } catch { unreadable++; continue; }
       const rel = path.relative(root, full).split(path.sep).join("/");
       if (!rel || rel.startsWith("..")) continue;
       files.push({ rel, real: full, size: st.size, mtimeMs: Math.round(st.mtimeMs), ext });
@@ -307,28 +309,21 @@ async function classifyFile(file: WalkedFile, byHash: Map<string, string>): Prom
   if (file.size === 0) {
     return { status: "problem", sha256: null, title, authors: [], problem: "The file is empty.", book_id: null };
   }
-  const sha256 = await hashFile(file.real);
+  // A PDF is only hashed and its header checked; the others are read for their title and authors, in the
+  // worker thread that reads files for staging.
+  const header = HEADER_EXTS.has(file.ext);
+  const { sha256, read } = header
+    ? await readUpload({ source: file.real, filename: path.posix.basename(file.rel), ext: file.ext })
+    : { sha256: await hashFile(file.real), read: null };
   const bookId = byHash.get(sha256);
   if (bookId) return { status: "present", sha256, title, authors: [], problem: null, book_id: bookId };
-  if (!HEADER_EXTS.has(file.ext)) {
-    const sniff = sniffUpload(readHead(file.real, 1024), file.ext);
-    return { status: sniff.problem ? "problem" : "candidate", sha256, title, authors: [], problem: sniff.problem, book_id: null };
-  }
-  const data = fs.readFileSync(file.real);
-  const sniff = sniffUpload(data, file.ext);
-  let extractedTitle = title;
-  let authors: string[] = [];
-  try {
-    const extracted = extractUploadMetadata(data, file.ext, path.posix.basename(file.rel), sniff.problem);
-    if (extracted.title) extractedTitle = extracted.title.slice(0, 1000);
-    authors = extracted.authors;
-  } catch { /* the filename stands */ }
+  const { problem } = read?.sniff ?? sniffUpload(await readHead(file.real, 1024), file.ext);
   return {
-    status: sniff.problem ? "problem" : "candidate",
+    status: problem ? "problem" : "candidate",
     sha256,
-    title: extractedTitle,
-    authors,
-    problem: sniff.problem,
+    title: read?.extracted.title.slice(0, 1000) || title,
+    authors: read?.extracted.authors ?? [],
+    problem,
     book_id: null,
   };
 }
@@ -382,8 +377,8 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
     if (adopted.reset) log("The intake directory changed, so the previous ledger was cleared.\n");
     reconcileStaged(c, config);
     const byHash = await libraryHashes(c, config);
+    const walked = await walkIntake(root);
     const live = stagedUploadState(config).ids;
-    const walked = walkIntake(root);
     const existing = new Map(
       (c.data.prepare("SELECT * FROM intake_files").all() as IntakeDbRow[]).map(row => [row.path, row]),
     );
