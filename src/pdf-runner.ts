@@ -3,16 +3,16 @@ import type { PdfTask } from "./pdf-tasks.js";
 
 export { PdfTimeout } from "@jmajerus/pdf-text";
 
-/** Built, the worker is dist/pdf-worker.js; under the tests (tsx), src/pdf-worker.ts, loaded through tsx. */
-function workerModule(): WorkerModule {
+/** A worker module beside this file: built, dist/<name>.js; under the tests (tsx), src/<name>.ts, loaded through tsx. */
+export function workerModule(name: string): WorkerModule {
   const source = import.meta.url.endsWith(".ts");
-  return { url: new URL(source ? "./pdf-worker.ts" : "./pdf-worker.js", import.meta.url), ...(source ? { execArgv: ["--import", "tsx"] } : {}) };
+  return { url: new URL(`./${name}.${source ? "ts" : "js"}`, import.meta.url), ...(source ? { execArgv: ["--import", "tsx"] } : {}) };
 }
 
 /** A runner for corpus-mcp's own tasks (src/pdf-tasks.ts), in its own worker (src/pdf-worker.ts). */
 export class PdfRunner extends SharedRunner<PdfTask> {
   constructor(timeoutMs: number, idleMs?: number) {
-    super(workerModule(), timeoutMs, idleMs);
+    super(workerModule("pdf-worker"), timeoutMs, idleMs);
   }
 }
 

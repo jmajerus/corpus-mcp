@@ -7,6 +7,8 @@ import { type CitekeyBlocker, DEFAULT_PRESET, type PresetName, calibreNames, fol
 import { bookEditors, sameName } from "./creator-roles.js";
 import { type DataStore, type PinnedCitekey, allPinned, pinnedByKey, pinnedByUuid, recordChanges } from "./data.js";
 import type { DB } from "./db.js";
+import { type BookShare, type RankTask, type RankedPage, rankPage } from "./search-rank.js";
+import type { SearchWorkers } from "./search-runner.js";
 import { MAX_PER_BOOK, isPerBook, searchSettings } from "./search-settings.js";
 import { type BookFormat, openBook } from "./extract.js";
 import { type IsbnCandidate, validIsbn } from "./isbn.js";
@@ -41,6 +43,8 @@ export interface Corpus {
   vocabularySource?: VocabularySource;
   /** terminology-mcp, when the vocabulary follows it (the server): proposals go there, and the follower builds the file. */
   terminology?: TerminologyFollower;
+  /** Where searches are ranked, for the HTTP server; without it they run on the caller's thread. */
+  searchWorkers?: SearchWorkers;
   /** The citekey preset the index was built with (default "author-year-word"). */
   citekeyPreset?: PresetName;
 }
@@ -61,7 +65,7 @@ export interface BookRow {
   label_decision?: string | null;
 }
 
-interface PageRow { page_index: number; label: string | null; section_path: string | null; text: string }
+export interface PageRow { page_index: number; label: string | null; section_path: string | null; text: string }
 
 const BOOK_ID = /^[^:\s]+:\d+$/;
 /** Characters BibTeX keys can safely hold. */
@@ -265,15 +269,32 @@ export interface SearchArgs {
   per_book?: number;
 }
 
-/** One book on a page of results: passages shown, those it would have had with no cap, and all it has that match. */
-export interface BookShare { book_id: string; title: string; shown: number; uncapped: number; matches: number }
-
 export function searchCorpus(c: Corpus, args: SearchArgs) {
   return searchWithShares(c, args).result;
 }
 
 /** A search, with how its page is shared between books: for the journal and /admin/search, not for agents. */
 export function searchWithShares(c: Corpus, args: SearchArgs) {
+  const search = prepareSearch(c, args);
+  let page: RankedPage;
+  try { page = rankPage(c.db, search.task); } catch (error) { throw searchFailed(args, error); }
+  return searchAnswer(c, search, page);
+}
+
+/** searchWithShares, ranking in a worker thread when the server has them, so other requests are answered meanwhile. */
+export async function searchWithSharesAsync(c: Corpus, args: SearchArgs) {
+  if (!c.searchWorkers) return searchWithShares(c, args);
+  const search = prepareSearch(c, args);
+  let page: RankedPage;
+  try { page = await c.searchWorkers.rank(search.task); } catch (error) { throw searchFailed(args, error); }
+  return searchAnswer(c, search, page);
+}
+
+function searchFailed(args: SearchArgs, error: unknown): ToolError {
+  return new ToolError(`Search failed: ${(error as Error).message}. ${args.advanced ? "Check the FTS5 syntax, or omit advanced." : ""}`);
+}
+
+function prepareSearch(c: Corpus, args: SearchArgs): { task: RankTask; dropped: string[] } {
   if (args.per_book !== undefined && !isPerBook(args.per_book)) throw new ToolError(`per_book must be a whole number from 0 (no cap) to ${MAX_PER_BOOK}.`);
   const limit = Math.min(Math.max(args.limit ?? 10, 1), 50);
   const offset = Math.max(Math.trunc(args.offset ?? 0), 0);
@@ -292,63 +313,10 @@ export function searchWithShares(c: Corpus, args: SearchArgs) {
     author: args.author ? `%${args.author}%` : undefined,
   };
 
-  // The same file can sit in more than one library; keep its best-ranked hit only. Collapsing the
-  // copies in SQL keeps offset exact. A book's matches past the cap rank after every other book's, so
-  // paging still reaches them all; applying the cap here takes one pass, where SQL would sort three times. The
-  // rows are streamed, keeping only those the page can need: a common word can match a great many.
-  let ids: number[];
-  let uncappedIds: number[];
-  let hasMore: boolean;
-  const matches = new Map<string, number>();
-  const fileOf = new Map<number, string>();
-  let rows: (PageRow & BookRow & { passage_id: number; ord: number; snippet: string })[];
-  try {
-    const ranked = c.db.prepare(`
-      WITH hits AS (
-        SELECT x.id AS passage_id, coalesce(b.sha256, b.id) AS file, x.page_index, x.ord,
-               bm25(passages_fts) AS rank
-        FROM passages_fts
-        JOIN passages x ON x.id = passages_fts.rowid
-        JOIN books b ON b.id = x.book_id
-        WHERE ${where.join(" AND ")}
-      ), firsts AS (
-        SELECT passage_id, file, rank,
-               row_number() OVER (PARTITION BY file, page_index, ord ORDER BY rank, passage_id) AS copy
-        FROM hits
-      )
-      SELECT passage_id, file FROM firsts WHERE copy = 1 ORDER BY rank, passage_id`).raw().iterate(params) as IterableIterator<[number, string]>;
-    const end = offset + limit;
-    const within: number[] = [], past: number[] = [];
-    uncappedIds = [];
-    let total = 0;
-    for (const [id, file] of ranked) {
-      const nth = (matches.get(file) ?? 0) + 1;
-      matches.set(file, nth);
-      const list = perBook && nth > perBook ? past : within;
-      const uncapped = total >= offset && total < end;
-      if (uncapped) uncappedIds.push(id);
-      if (list.length < end) list.push(id);
-      if (uncapped || list.at(-1) === id) fileOf.set(id, file);
-      total++;
-    }
-    ids = [...within, ...past].slice(offset, end);
-    hasMore = total > end;
-    // Snippets only for the page's passages, not every match.
-    rows = ids.length ? c.db.prepare(`
-      SELECT b.*, x.id AS passage_id, x.page_index, x.ord, p.label, p.section_path,
-             snippet(passages_fts, 0, '«', '»', '…', 40) AS snippet
-      FROM passages_fts
-      JOIN passages x ON x.id = passages_fts.rowid
-      JOIN books b ON b.id = x.book_id
-      JOIN pages p ON p.book_id = x.book_id AND p.page_index = x.page_index
-      WHERE passages_fts MATCH @match AND passages_fts.rowid IN (SELECT value FROM json_each(@ids))`)
-      .all({ match, ids: JSON.stringify(ids) }) as typeof rows : [];
-    const order = new Map(ids.map((id, i) => [id, i]));
-    rows.sort((a, b) => order.get(a.passage_id)! - order.get(b.passage_id)!);
-  } catch (error) {
-    throw new ToolError(`Search failed: ${(error as Error).message}. ${args.advanced ? "Check the FTS5 syntax, or omit advanced." : ""}`);
-  }
+  return { task: { where, params, offset, limit, perBook }, dropped };
+}
 
+function searchAnswer(c: Corpus, { task: { params, offset, limit, perBook }, dropped }: { task: RankTask; dropped: string[] }, { rows, hasMore, books }: RankedPage) {
   const pins = allPinned(c.data);
   const shelves = shelvesByBook(c, [...new Set(rows.map((r) => r.id))]);
   const results = rows.map((row) => ({
@@ -365,20 +333,11 @@ export function searchWithShares(c: Corpus, args: SearchArgs) {
     /** Deprecated: file_page's old name, for one release. */
     page: row.page_index + 1,
     section: row.section_path,
-    book_matches: matches.get(fileOf.get(row.passage_id)!)!,
+    book_matches: row.book_matches,
     snippet: row.snippet,
   }));
-  const shares = new Map<string, BookShare>();
-  const bookOf = c.db.prepare("SELECT b.id AS book_id, b.title FROM passages x JOIN books b ON b.id = x.book_id WHERE x.id = ?");
-  const share = (id: number) => {
-    const file = fileOf.get(id)!;
-    if (!shares.has(file)) shares.set(file, { ...(bookOf.get(id) as { book_id: string; title: string }), shown: 0, uncapped: 0, matches: matches.get(file)! });
-    return shares.get(file)!;
-  };
-  for (const id of ids) share(id).shown++;
-  for (const id of uncappedIds) share(id).uncapped++;
-  const result = { query: match, ...(dropped.length ? { dropped_words: dropped } : {}), offset, count: results.length, has_more: hasMore, next_offset: hasMore ? offset + limit : null, per_book: perBook, results };
-  return { result, books: [...shares.values()] };
+  const result = { query: params.match, ...(dropped.length ? { dropped_words: dropped } : {}), offset, count: results.length, has_more: hasMore, next_offset: hasMore ? offset + limit : null, per_book: perBook, results };
+  return { result, books };
 }
 
 /**
