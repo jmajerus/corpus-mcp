@@ -294,7 +294,8 @@ export function searchWithShares(c: Corpus, args: SearchArgs) {
 
   // The same file can sit in more than one library; keep its best-ranked hit only. Collapsing the
   // copies in SQL keeps offset exact. A book's matches past the cap rank after every other book's, so
-  // paging still reaches them all; applying the cap here takes one pass, where SQL would sort three times.
+  // paging still reaches them all; applying the cap here takes one pass, where SQL would sort three times. The
+  // rows are streamed, keeping only those the page can need: a common word can match a great many.
   let ids: number[];
   let uncappedIds: number[];
   let hasMore: boolean;
@@ -315,19 +316,23 @@ export function searchWithShares(c: Corpus, args: SearchArgs) {
                row_number() OVER (PARTITION BY file, page_index, ord ORDER BY rank, passage_id) AS copy
         FROM hits
       )
-      SELECT passage_id, file FROM firsts WHERE copy = 1 ORDER BY rank, passage_id`).raw().all(params) as [number, string][];
+      SELECT passage_id, file FROM firsts WHERE copy = 1 ORDER BY rank, passage_id`).raw().iterate(params) as IterableIterator<[number, string]>;
+    const end = offset + limit;
     const within: number[] = [], past: number[] = [];
+    uncappedIds = [];
+    let total = 0;
     for (const [id, file] of ranked) {
       const nth = (matches.get(file) ?? 0) + 1;
       matches.set(file, nth);
-      (perBook && nth > perBook ? past : within).push(id);
+      const list = perBook && nth > perBook ? past : within;
+      const uncapped = total >= offset && total < end;
+      if (uncapped) uncappedIds.push(id);
+      if (list.length < end) list.push(id);
+      if (uncapped || list.at(-1) === id) fileOf.set(id, file);
+      total++;
     }
-    const end = offset + limit;
-    ids = [...within.slice(offset, end), ...past.slice(Math.max(offset - within.length, 0), Math.max(end - within.length, 0))];
-    hasMore = ranked.length > end;
-    uncappedIds = ranked.slice(offset, end).map(([id]) => id);
-    const onPage = new Set([...ids, ...uncappedIds]);
-    for (const [id, file] of ranked) if (onPage.has(id)) fileOf.set(id, file);
+    ids = [...within, ...past].slice(offset, end);
+    hasMore = total > end;
     // Snippets only for the page's passages, not every match.
     rows = ids.length ? c.db.prepare(`
       SELECT b.*, x.id AS passage_id, x.page_index, x.ord, p.label, p.section_path,

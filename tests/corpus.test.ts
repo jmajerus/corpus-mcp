@@ -292,8 +292,7 @@ describe("tools", () => {
   it("ranks a book's matches past the cap after other books', losing none", () => {
     // One book with six short, strong matches, and one with a single weak match.
     const passage = db.prepare("INSERT INTO passages (book_id, page_index, ord, text) VALUES (?, 0, ?, ?)");
-    const fts = db.prepare("INSERT INTO passages_fts (rowid, text) VALUES (?, ?)");
-    const add = (book: string, ord: number, text: string) => fts.run(passage.run(book, ord, text).lastInsertRowid, text);
+    const add = (book: string, ord: number, text: string) => passage.run(book, ord, text);
     for (let i = 0; i < 6; i++) add("main:1", 100 + i, "zyzzyva zyzzyva");
     add("main:2", 100, "zyzzyva " + "filler ".repeat(200));
     const ids = (args: object) => searchCorpus(c, { query: "zyzzyva", ...args }).results.map((r) => r.book_id);
