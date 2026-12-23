@@ -544,6 +544,14 @@ EPUB and MOBI headers are read so the list can show a title. PDF title pages are
 left for the Upload page, which is where ISBN, title, and author matching decides
 add format or add book.
 
+While a scan or a batch runs, the Intake page shows a progress bar, the number of files done, and the file being
+read. Any tab shows it, whoever started the work, and the list is refreshed when it ends. A scan's job page shows it
+too. The number of files in a batch is worked out beforehand, so it can change if a file turns out to be damaged.
+
+On the Upload page, each staged file says whether its background checks (ISBN lookup, cover, comparison of contents)
+are still running, are complete, or failed. A failed lookup is tried again when the page is loaded ten minutes or
+more later. The contents check fails when this file, or the library's copy, can't be read; a warning says which.
+
 The scan job's log ends with the totals by status, including files already
 **staged on the Upload page**, and a line saying what changed since the previous
 scan: how many files are new and how many changed (size or modification time),

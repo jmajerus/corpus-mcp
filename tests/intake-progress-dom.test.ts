@@ -1,0 +1,108 @@
+import { expect, it } from "vitest";
+import { JSDOM, VirtualConsole } from "jsdom";
+import { INTAKE_HTML } from "../src/web/intake.js";
+import { JOB_HTML } from "../src/web/jobs.js";
+import { UPLOAD_HTML } from "../src/web/upload.js";
+
+// The progress shown for an intake scan or staging batch, and each staged file's checks, in the pages' own scripts.
+
+type Answer = (url: string, method: string) => unknown;
+
+function mount(html: string, url: string, answer: Answer) {
+  const errors: unknown[] = [];
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on("jsdomError", e => errors.push(e));
+  const dom = new JSDOM(html, {
+    url: "http://corpus.test" + url, runScripts: "dangerously", virtualConsole,
+    beforeParse(window) {
+      window.fetch = (async (u: string, init?: RequestInit) => {
+        const body = await answer(String(u), init?.method ?? "GET") ?? { can_write: true, identity: { email: "me@example.com" } };
+        return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as Response;
+      }) as typeof fetch;
+    },
+  });
+  const doc = dom.window.document;
+  return { doc, errors, close: () => dom.window.close(), el: (id: string) => doc.getElementById(id) as HTMLButtonElement };
+}
+const until = (check: () => boolean) => expect.poll(check, { timeout: 4000, interval: 10 }).toBe(true);
+
+const list = (progress: unknown, status = "candidate") => ({
+  enabled: true, error: null, root: "/intake", counts: { candidate: 1 }, total: 1, status, limit: 50, offset: 0, reset: false, progress,
+  items: [{ path: "A <b>.pdf", status, size: 10, title: "A", authors: [], problem: null, book_id: null }],
+  staging: { files: 0, bytes: 0, max_files: 50, max_bytes: 1000 },
+});
+const checking = { kind: "scan", phase: "checking", done: 1, total: 4, file: "A <b>.pdf" };
+
+it("shows a scan already under way on the Intake page, and the new list once it ends", async () => {
+  let progress: unknown = checking, lists = 0;
+  const page = mount(INTAKE_HTML, "/admin/intake", url => {
+    if (url.startsWith("/api/intake/progress")) return { progress };
+    if (url.startsWith("/api/intake")) { lists++; return list(progress); }
+  });
+  try {
+    await until(() => !page.el("progress").hidden);
+    expect(page.el("progress").textContent).toBe("Checked 1 of 4 filesReading A <b>.pdf");
+    expect(page.doc.querySelector("progress")!.getAttribute("value")).toBe("0.250");
+    expect([page.el("scan").disabled, page.el("stage").disabled]).toEqual([true, true]);
+    progress = null;
+    await until(() => lists === 2 && !page.el("scan").disabled);
+    expect([page.el("progress").hidden, page.el("stage").disabled]).toEqual([true, false]);
+    expect(page.errors).toEqual([]);
+  } finally { page.close(); }
+});
+
+it("follows a batch from its click to its answer, even before the server has started it, and keeps ticked rows", async () => {
+  let progress: unknown = null, polls = 0, finish = (_: unknown) => {};
+  const page = mount(INTAKE_HTML, "/admin/intake", (url, method) => {
+    if (method === "POST") return new Promise(resolve => { finish = resolve; });
+    if (url.startsWith("/api/intake/progress")) { polls++; return { progress }; }
+    if (url.startsWith("/api/intake")) return list(progress);
+  });
+  try {
+    await until(() => !page.el("stage").disabled);
+    const box = page.doc.querySelector("#rows input") as HTMLInputElement;
+    box.click();
+    page.el("stage").click();
+    expect(page.el("stage").disabled).toBe(true);
+    await until(() => polls === 1);
+    progress = { kind: "stage", phase: "staging", done: 0, total: 2, bytes: 0, total_bytes: 100, file: "B.pdf" };
+    await until(() => !page.el("progress").hidden);
+    expect(page.el("progress").textContent).toMatch(/^Staged 0 of 2 files, .*Reading B\.pdf$/);
+    expect((page.doc.querySelector("#rows input") as HTMLInputElement).checked).toBe(true);
+    progress = null;
+    finish({ staged: 2, linked: 0, remaining: 0 });
+    await until(() => !page.el("stage").disabled);
+    expect(page.el("notice").textContent).toMatch(/^Staged 2 files\./);
+    expect(page.el("progress").hidden).toBe(true);
+    expect(page.errors).toEqual([]);
+  } finally { page.close(); }
+});
+
+it("shows a running scan's progress on its job page", async () => {
+  const page = mount(JOB_HTML, "/admin/jobs/7", url => url.startsWith("/api/admin/jobs/7")
+    ? { id: 7, kind: "intake", mode: "scan", status: "running", params: {}, items: [], log: "", started_at: "2026-12-23T00:00:00Z", progress: { kind: "scan", phase: "listing", done: 1, total: null } }
+    : url.includes("jobs") ? { jobs: [], kinds: { intake: { title: "Intake scan" } } } : undefined);
+  try {
+    await until(() => !page.el("progress").hidden);
+    expect(page.el("progress").textContent).toBe("Listing the intake folder… 1 file found so far");
+    expect(page.doc.querySelector("progress")!.hasAttribute("value")).toBe(false);
+    expect(page.errors).toEqual([]);
+  } finally { page.close(); }
+});
+
+it("says on each staged file whether its background checks are done", async () => {
+  const page = mount(UPLOAD_HTML, "/admin/upload", () => undefined);
+  try {
+    const badge = (it: object) => {
+      const box = page.doc.createElement("div");
+      box.innerHTML = (page.doc.defaultView as any).eval("checksBadge")(it);
+      return [box.firstElementChild!.className, box.textContent];
+    };
+    expect(badge({ isbn_lookup: { status: "pending" }, cover: { status: "pending" }, contents_pending: ["PDF"] })).toEqual(["badge checks", "…Still checking: ISBN lookup, cover, contents"]);
+    expect(badge({ isbn_lookup: { status: "found" }, cover: { status: "none", error: null }, contents_pending: [] })).toEqual(["badge good checks", "✓Checks complete"]);
+    expect(badge({ isbn_lookup: { status: "error", error: "timed out" }, cover: { status: "found" } })).toEqual(["badge warn checks", "!Checks done, but failed: ISBN lookup"]);
+    const warned = (measure: string) => badge({ isbn_lookup: { status: "found" }, cover: { status: "found" }, contents_pending: [], content_warnings: [{ format: "PDF", measure, copy: "main:1", message: "", against: [] }] });
+    expect(warned("error")).toEqual(["badge warn checks", "!Checks done, but failed: contents"]);
+    expect(warned("words")).toEqual(["badge good checks", "✓Checks complete"]);
+  } finally { page.close(); }
+});

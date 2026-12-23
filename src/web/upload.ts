@@ -56,6 +56,18 @@ let items = [], picked = {}, freshPick = {}, canWrite = false, calibreWebUrl = n
 const coverPending = (it) => (it.cover || {}).status === "pending";
 const lookupPending = (it) => (it.isbn_lookup || {}).status === "pending";
 const pending = (it) => (it.contents_pending || []).length > 0 || coverPending(it) || lookupPending(it);
+/** What is still being looked up or read for a file in the background, or that it is all done. */
+function checksBadge(it) {
+  const left = [lookupPending(it) ? "ISBN lookup" : "", coverPending(it) ? "cover" : "", (it.contents_pending || []).length ? "contents" : ""].filter(Boolean);
+  if (left.length) return '<span class="badge checks"><span class="sign" aria-hidden="true">…</span>Still checking: ' + esc(left.join(", ")) + "</span>";
+  const lookups = [(it.isbn_lookup || {}).error ? "ISBN lookup" : "", (it.cover || {}).error ? "cover" : ""].filter(Boolean);
+  // This file, or a library copy it is compared with, could not be read; the warnings below say which.
+  const unread = (it.content_warnings || []).some((w) => w.measure === "error");
+  const failed = lookups.concat(unread ? ["contents"] : []);
+  const why = [lookups.length ? "A failed lookup is tried again when this page is loaded ten minutes or more later." : "", unread ? "A file could not be read to compare contents; see the warning below." : ""].filter(Boolean).join(" ");
+  if (failed.length) return '<span class="badge warn checks" title="' + esc(why) + '"><span class="sign" aria-hidden="true">!</span>Checks done, but failed: ' + esc(failed.join(", ")) + "</span>";
+  return '<span class="badge good checks" title="Nothing is still being checked in the background for this file"><span class="sign" aria-hidden="true">✓</span>Checks complete</span>';
+}
 const editorsOf = (it) => it.draft.editors || [];
 const authorsOnly = (it) => it.draft.authors.filter((a) => !editorsOf(it).includes(a));
 const FIELD_NAMES = { title: "title", authors: "authors", editors: "editors", year: "year" };
@@ -257,7 +269,7 @@ function updateBatch() {
   document.getElementById("select-none").disabled = !chosen.length;
   document.getElementById("clear-staged").disabled = !canWrite || !items.length;
   document.getElementById("count").textContent = items.length
-    ? items.length + " staged file" + (items.length === 1 ? "" : "s") + (blocked ? " · " + blocked + " duplicate/blocked file" + (blocked === 1 ? "" : "s") + " intercepted" : "")
+    ? items.length + " staged file" + (items.length === 1 ? "" : "s") + (items.some(pending) ? " · still checking " + items.filter(pending).length : " · all checks finished") + (blocked ? " · " + blocked + " duplicate/blocked file" + (blocked === 1 ? "" : "s") + " intercepted" : "")
     : "No files staged.";
 }
 
@@ -331,7 +343,7 @@ function render() {
     return '<section class="card item">' +
       '<div class="item-head">' +
         '<h2><label><input type="checkbox" data-pick="' + idx + '"' + (picked[it.id] && isReady ? " checked" : "") + (isReady ? "" : " disabled") + "> " + esc(it.filename) + "</label></h2>" +
-        '<div>' + formatPlanBadge(it) + statusBadge(it) + '<span class="note">' + esc(bytes(it.size)) + " · " + esc(it.sha256.slice(0, 12)) + '…</span> <button type="button" data-remove="' + idx + '"' + (canWrite ? "" : " disabled") + ">Remove</button></div>" +
+        '<div>' + formatPlanBadge(it) + statusBadge(it) + checksBadge(it) + '<span class="note">' + esc(bytes(it.size)) + " · " + esc(it.sha256.slice(0, 12)) + '…</span> <button type="button" data-remove="' + idx + '"' + (canWrite ? "" : " disabled") + ">Remove</button></div>" +
       "</div>" +
       ((it.contents_pending || []).length ? '<p class="note">Checking the ' + esc(it.contents_pending.join(" and ")) + " contents of this file in the background; this page updates when done.</p>" : "") +
       (coverPending(it) ? '<p class="note">Looking for a cover in the background; this page updates when done.</p>' : "") +

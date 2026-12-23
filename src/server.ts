@@ -591,6 +591,7 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     else if (req.method === "GET" && path === "/api/health") {
       sendJson(res, 200, healthView(c, config.shelvesLibrary));
     }
+    else if (req.method === "GET" && path === "/api/intake/progress") sendJson(res, 200, { progress: c.intakeProgress ?? null });
     else if (req.method === "GET" && path === "/api/intake") {
       const p = url.searchParams;
       sendJson(res, 200, listIntake(c, config, {

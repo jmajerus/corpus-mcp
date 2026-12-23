@@ -33,6 +33,21 @@ export { validIsbn };
 
 export class ToolError extends Error {}
 
+/** How far an intake scan or a staging batch has got, for the pages that show it. */
+export interface IntakeProgress {
+  kind: "scan" | "stage";
+  /** A scan checks the library's own files, lists the intake directory, then checks each file in it. */
+  phase: "library" | "listing" | "checking" | "staging";
+  /** Files found (listing) or finished with. */
+  done: number;
+  /** How many there are; null while that isn't known. */
+  total: number | null;
+  bytes?: number;
+  total_bytes?: number;
+  /** The file being read now. */
+  file?: string;
+}
+
 /** The read-only index, the read-write primary data, the mirrored book files, and the tag vocabulary. */
 export interface Corpus {
   writesPaused?: string;
@@ -40,6 +55,8 @@ export interface Corpus {
   intakePaused?: string;
   /** Set while a batch is being copied from the NAS into staging, so a scan, a skip or another batch waits. */
   intakeStaging?: string;
+  /** Set while an intake scan or a staging batch runs. */
+  intakeProgress?: IntakeProgress;
   db: DB; data: DataStore; booksRoot: string; vocabulary: Vocabulary;
   /** Where the vocabulary comes from, when it is a file (the server); tests pass a Vocabulary alone. */
   vocabularySource?: VocabularySource;

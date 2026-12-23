@@ -21,6 +21,7 @@ export const INTAKE_HTML = page({
   <a href="/admin/upload">Review staged files</a>
   <span id="room" class="note"></span>
 </div>
+<div id="progress" hidden></div>
 <p id="notice" role="status" aria-live="polite"></p>
 <div class="filters" id="filters"></div>
 <div class="actions">
@@ -31,7 +32,7 @@ export const INTAKE_HTML = page({
 <div class="scroll"><table><thead><tr><th></th><th>File</th><th>Title</th><th class="num">Size</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
 <button type="button" class="more" id="more" hidden>Load more</button>`,
   script: `
-let statusFilter = "candidate", offset = 0, items = [], total = 0, canWrite = false, enabled = false, counts = {};
+let statusFilter = "candidate", offset = 0, items = [], total = 0, canWrite = false, enabled = false, counts = {}, busy = false, staging = false, progressTimer = null;
 const STATUS_LABELS = {
   candidate: "Ready to review", present: "Already in the library", staged: "Staged for upload",
   applied: "Added", skipped: "Left on the NAS", problem: "Damaged or DRM", too_large: "Too large",
@@ -77,8 +78,29 @@ function renderRows() {
   document.getElementById("skip").disabled = !canWrite;
   document.getElementById("unskip").hidden = !skippedView;
   document.getElementById("unskip").disabled = !canWrite;
-  document.getElementById("stage").disabled = !canWrite || !enabled || !(counts.candidate > 0);
-  document.getElementById("scan").disabled = !canWrite || !enabled;
+  renderStart();
+}
+function renderStart() {
+  document.getElementById("stage").disabled = !canWrite || !enabled || busy || !(counts.candidate > 0);
+  document.getElementById("scan").disabled = !canWrite || !enabled || busy;
+}
+
+/** Shows a scan or batch under way, whoever started it and in whichever tab, and the new list once it ends. */
+function showProgress(p) {
+  const box = document.getElementById("progress"), was = busy;
+  // This tab's own request counts as busy until it answers: the server may not have started the batch yet.
+  busy = !!p || staging;
+  box.hidden = !p;
+  box.innerHTML = p ? progressHtml(p) : "";
+  clearTimeout(progressTimer);
+  if (busy) progressTimer = setTimeout(pollProgress, 1000);
+  renderStart();
+  return was && !busy;
+}
+async function pollProgress() {
+  try {
+    if (showProgress((await api("/api/intake/progress")).progress)) await load(true);
+  } catch { progressTimer = setTimeout(pollProgress, 3000); }
 }
 
 async function load(reset) {
@@ -100,6 +122,7 @@ async function load(reset) {
   document.getElementById("room").textContent = data.enabled
     ? num(room.files) + " of " + num(room.max_files) + " files staged, " + bytes(room.bytes) + " of " + bytes(room.max_bytes)
     : "";
+  showProgress(data.progress);
   renderFilters();
   renderRows();
 }
@@ -121,14 +144,16 @@ document.getElementById("scan").addEventListener("click", async () => {
 document.getElementById("stage").addEventListener("click", async () => {
   const notice = document.getElementById("notice");
   notice.textContent = "Staging…";
+  staging = true;
+  showProgress(null);
   try {
-    const out = await post("/api/intake/stage", {});
+    const out = await post("/api/intake/stage", {}).finally(() => { staging = false; });
     notice.textContent = out.staged
       ? "Staged " + num(out.staged) + " file" + (out.staged === 1 ? "" : "s") + ". Review them on the Upload page, then preview and apply."
       : "No new files were copied.";
     if (out.stopped) notice.textContent += " " + out.stopped;
     await load(true);
-  } catch (e) { notice.textContent = ""; toast(e.message); }
+  } catch (e) { notice.textContent = ""; toast(e.message); pollProgress(); }
 });
 document.getElementById("skip").addEventListener("click", async () => {
   const paths = [...document.querySelectorAll("#rows input:checked")].map((box) => box.getAttribute("data-path"));
