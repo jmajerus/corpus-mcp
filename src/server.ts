@@ -396,7 +396,7 @@ export function openCorpus(config: Config): Corpus {
 export async function serveStdio(config: Config): Promise<void> {
   const corpus = openCorpus(config);
   // No timer here (the HTTP server keeps the mirror current); pin_citekey still syncs to commit a filing.
-  const zotero = config.zotero ? new ZoteroSync(corpus, config.zotero) : null;
+  const zotero = config.zotero ? new ZoteroSync(corpus, config.zotero, { quoteMcpUrl: config.admin?.quoteMcpUrl }) : null;
   const openBooks = config.openBooks ? new OpenBooks(corpus, config) : null;
   // Search only: a download would end with this process, and leave its request looking as if it were still
   // running. Recovering such requests here isn't safe, since the HTTP server may be running them.
@@ -1062,7 +1062,7 @@ export async function serveHttp(config: Config, options: WebOptions = {}): Promi
   const searchWorkers = corpus.searchWorkers = new SearchWorkers(config.dbPath);
   const fullConfig: Config = { ...config, admin: config.admin ?? loadConfig({}).admin };
   // The mirror syncs in the background on its own timer; the dashboard's job shares the same sync.
-  const zotero = fullConfig.zotero ? new ZoteroSync(corpus, fullConfig.zotero) : null;
+  const zotero = fullConfig.zotero ? new ZoteroSync(corpus, fullConfig.zotero, { quoteMcpUrl: fullConfig.admin?.quoteMcpUrl }) : null;
   const commands = options.jobCommands ?? systemCommands(fullConfig.admin!);
   const openBooks = fullConfig.openBooks ? new OpenBooks(corpus, fullConfig) : null;
   openBooks?.recover();

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { calibreTimestamp, readCatalogue } from "../src/calibre.js";
 import { chunkPage } from "@jmajerus/pdf-text";
 import type { Config } from "../src/config.js";
@@ -1429,6 +1429,44 @@ describe("zotero mirror", () => {
     const down = await commitPin(c, { book_id: "main:2", citekey: "writer2010echoes" }, sync);
     expect(down).toMatchObject({ status: "unchanged", zotero_state: "not_matched" });
     expect(down.zotero_note).toMatch(/holdings-mcp answered 503 to the refresh.*may still be on its way/s);
+  });
+
+  it("tells quote-mcp once the book is matched, without the pin waiting on it or failing with it", async () => {
+    await syncZotero(c, zconfig);
+    put("RRRR3333", { title: "Weak Ties Revisited", extra: "Calibre UUID: uuid-5", citationKey: "one2001weak" });
+    const told: { method?: string; matched: string | undefined }[] = [];
+    let answer: () => Promise<Response> = () => new Promise<Response>(() => {});
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      if (new URL(url).host !== "quotes.test") return fetch(url, init);
+      expect(new URL(url).pathname).toBe("/api/refresh");
+      told.push({ method: init?.method, matched: zoteroMatch(c, getBookRow("main:5")).match?.key });
+      return answer();
+    }) as typeof fetch;
+    const sync = new ZoteroSync(c, zconfig, { quoteMcpUrl: "http://quotes.test", fetchImpl });
+    // quote-mcp never answers here, and the pin still does.
+    expect(await commitPin(c, { book_id: "main:5", citekey: "one2001weak", replace: true }, sync)).toMatchObject({ zotero_state: "matched" });
+    expect(told).toEqual([{ method: "POST", matched: "RRRR3333" }]);
+
+    // Refused: logged, and the pin's answer has nothing about it.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      answer = async () => new Response(null, { status: 503 });
+      expect(await commitPin(c, { book_id: "main:5", citekey: "one2001weak" }, sync)).toMatchObject({ zotero_state: "matched", zotero_note: null });
+      await vi.waitFor(() => expect(logged.mock.calls.flat().join(" ")).toMatch(/quote-mcp answered 503/));
+
+      // Answered, but part of its refresh failed: what it says went wrong is logged.
+      answer = async () => Response.json({ folded: [], errors: ["corpus-mcp's books: no answer"] });
+      await commitPin(c, { book_id: "main:5", citekey: "one2001weak" }, sync);
+      await vi.waitFor(() => expect(logged.mock.calls.flat().join(" ")).toMatch(/couldn't refresh everything.*corpus-mcp's books: no answer/));
+      // Nothing wrong: nothing logged.
+      logged.mockClear();
+      answer = async () => Response.json({ folded: [], errors: [] });
+      await commitPin(c, { book_id: "main:5", citekey: "one2001weak" }, sync);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(logged).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("shares refreshes between concurrent pins and answers within its deadline", async () => {
