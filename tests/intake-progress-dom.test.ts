@@ -113,6 +113,54 @@ it("stages the ticked files, keeps ticks when more are loaded, and goes back to 
   } finally { page.close(); }
 });
 
+it("drops the ticks as soon as another list is asked for, and stages nothing until it arrives", async () => {
+  const answers: Record<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }> = {};
+  const page = mount(INTAKE_HTML, "/admin/intake", url => {
+    if (!url.startsWith("/api/intake?")) return;
+    const status = new URL(url, "http://corpus.test").searchParams.get("status")!;
+    if (status === "candidate") return list(null);
+    return new Promise((resolve, reject) => { answers[status] = { resolve, reject }; });
+  });
+  const filter = (status: string) => (page.doc.querySelector(`[data-status="${status}"]`) as HTMLButtonElement).click();
+  const rows = () => page.doc.getElementById("rows")!.textContent;
+  try {
+    await until(() => !page.el("stage").disabled);
+    (page.doc.querySelector("#rows input") as HTMLInputElement).click();
+    filter("problem");
+    expect([page.el("stage").disabled, page.el("stage").textContent, rows()]).toEqual([true, "Stage next batch", "Loading…"]);
+    // The answer to an older request doesn't replace the newer list.
+    filter("skipped");
+    await until(() => !!answers.skipped);
+    answers.skipped.resolve(list(null, "skipped"));
+    await until(() => rows()!.includes("Left on the NAS"));
+    answers.problem.resolve(list(null, "problem"));
+    await new Promise(r => setTimeout(r, 30));
+    expect(rows()).toContain("Left on the NAS");
+    filter("problem");
+    await until(() => page.el("stage").disabled);
+    answers.problem.reject(new Error("offline"));
+    await until(() => rows()!.startsWith("The list could not be loaded"));
+    expect(page.el("stage").disabled).toBe(true);
+    filter("candidate");
+    await until(() => !page.el("stage").disabled);
+    expect(page.errors).toEqual([]);
+  } finally { page.close(); }
+});
+
+it("offers more until every file is shown", async () => {
+  const page = mount(INTAKE_HTML, "/admin/intake", url => {
+    if (!url.startsWith("/api/intake?")) return;
+    const from = Number(new URL(url, "http://corpus.test").searchParams.get("offset"));
+    return { ...list(null), total: 140, items: Array.from({ length: Math.min(50, 140 - from) }, (_, i) => ({ path: `${from + i}.pdf`, status: "candidate", size: 1, title: "", authors: [], problem: null, book_id: null })) };
+  });
+  const shown = () => page.doc.querySelectorAll("#rows input").length;
+  try {
+    for (const n of [50, 100]) { await until(() => shown() === n); expect(page.el("more").hidden).toBe(false); page.el("more").click(); }
+    await until(() => shown() === 140);
+    expect(page.el("more").hidden).toBe(true);
+  } finally { page.close(); }
+});
+
 it("shows a running scan's progress on its job page", async () => {
   const page = mount(JOB_HTML, "/admin/jobs/7", url => url.startsWith("/api/admin/jobs/7")
     ? { id: 7, kind: "intake", mode: "scan", status: "running", params: {}, items: [], log: "", started_at: "2026-12-23T00:00:00Z", progress: { kind: "scan", phase: "listing", done: 1, total: null } }

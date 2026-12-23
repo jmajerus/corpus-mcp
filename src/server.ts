@@ -425,6 +425,16 @@ async function readJson(req: http.IncomingMessage, limit = 64 * 1024): Promise<u
   }
 }
 
+/** The files a request from the Intake page names, or undefined when it names none. An empty or odd choice is refused. */
+async function intakePaths(req: http.IncomingMessage, message: string): Promise<string[] | undefined> {
+  const body = await readJson(req, INTAKE_PATHS_BYTES);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) throw new ToolError(message);
+  const { paths } = body as { paths?: unknown };
+  if (paths === undefined) return undefined;
+  if (!Array.isArray(paths) || !paths.length || paths.some(p => typeof p !== "string")) throw new ToolError(message);
+  return paths as string[];
+}
+
 async function readBytes(req: http.IncomingMessage, limit = MAX_UPLOAD_BYTES): Promise<Buffer> {
   let size = 0;
   const chunks: Buffer[] = [];
@@ -657,28 +667,20 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
     }
     else if (req.method === "POST" && path === "/api/intake/stage") {
       const by = await writer(); if (by === null) return;
-      const { paths } = (await readJson(req, INTAKE_PATHS_BYTES)) as { paths?: unknown };
-      // An empty choice is refused, not taken as "the next batch".
-      if (paths !== undefined && (!Array.isArray(paths) || !paths.length || paths.some(p => typeof p !== "string"))) {
-        throw new ToolError("Choose files to stage.");
-      }
-      sendJson(res, 200, await stageIntakeBatch(c, config, by, { paths: paths as string[] | undefined }));
+      const paths = await intakePaths(req, "Choose files to stage.");
+      sendJson(res, 200, await stageIntakeBatch(c, config, by, { paths }));
     }
     else if (req.method === "POST" && path === "/api/intake/skip") {
       const by = await writer(); if (by === null) return;
-      const body = (await readJson(req, INTAKE_PATHS_BYTES)) as { paths?: unknown };
-      if (!Array.isArray(body.paths) || !body.paths.length || body.paths.some(p => typeof p !== "string")) {
-        throw new ToolError("Choose files to leave on the NAS.");
-      }
-      sendJson(res, 200, skipIntakeFiles(c, config, body.paths));
+      const paths = await intakePaths(req, "Choose files to leave on the NAS.");
+      if (!paths) throw new ToolError("Choose files to leave on the NAS.");
+      sendJson(res, 200, skipIntakeFiles(c, config, paths));
     }
     else if (req.method === "POST" && path === "/api/intake/unskip") {
       const by = await writer(); if (by === null) return;
-      const body = (await readJson(req, INTAKE_PATHS_BYTES)) as { paths?: unknown };
-      if (!Array.isArray(body.paths) || !body.paths.length || body.paths.some(p => typeof p !== "string")) {
-        throw new ToolError("Choose files to offer again.");
-      }
-      sendJson(res, 200, unskipIntakeFiles(c, config, body.paths));
+      const paths = await intakePaths(req, "Choose files to offer again.");
+      if (!paths) throw new ToolError("Choose files to offer again.");
+      sendJson(res, 200, unskipIntakeFiles(c, config, paths));
     }
     else if (req.method === "GET" && path === "/api/open-books" && !web.openBooks) sendJson(res, 200, { enabled: false, requests: [] });
     else if ((path === "/api/open-books" || path.startsWith("/api/open-books/")) && !web.openBooks) throw new ToolError("Open books are off (CORPUS_OPEN_BOOKS=off).");

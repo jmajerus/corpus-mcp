@@ -32,7 +32,7 @@ export const INTAKE_HTML = page({
 <div class="scroll"><table><thead><tr><th><input type="checkbox" id="all" aria-label="Select all files shown"></th><th>File</th><th>Title</th><th class="num">Size</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
 <button type="button" class="more" id="more" hidden>Load more</button>`,
   script: `
-let statusFilter = "candidate", offset = 0, items = [], total = 0, canWrite = false, enabled = false, counts = {}, picked = new Set(), busy = false, staging = false, progressTimer = null;
+let statusFilter = "candidate", items = [], total = 0, canWrite = false, enabled = false, counts = {}, picked = new Set(), listState = "loading", request = 0, busy = false, staging = false, progressTimer = null;
 const STATUS_LABELS = {
   candidate: "Ready to review", present: "Already in the library", staged: "Staged for upload",
   applied: "Added", skipped: "Left on the NAS", problem: "Damaged or DRM", too_large: "Too large",
@@ -46,7 +46,7 @@ function query() {
   const params = new URLSearchParams();
   params.set("status", statusFilter);
   params.set("limit", "50");
-  params.set("offset", String(offset));
+  params.set("offset", String(items.length));
   const q = document.getElementById("q").value.trim();
   if (q) params.set("q", q);
   return "/api/intake?" + params.toString();
@@ -60,7 +60,7 @@ function renderFilters() {
 function renderRows() {
   const body = document.getElementById("rows");
   if (!items.length) {
-    body.innerHTML = '<tr><td colspan="5" class="empty">' + (enabled ? "Nothing in this list." : "Intake is off.") + "</td></tr>";
+    body.innerHTML = '<tr><td colspan="5" class="empty">' + (listState === "loading" ? "Loading…" : listState === "failed" ? "The list could not be loaded. Choose a filter to try again." : enabled ? "Nothing in this list." : "Intake is off.") + "</td></tr>";
   } else {
     body.innerHTML = items.map((row) => "<tr><td>" +
       (selectable(row) ? '<input type="checkbox" data-path="' + esc(row.path) + '" aria-label="Select ' + esc(row.path) + '"' + (picked.has(row.path) ? " checked" : "") + ">" : "") +
@@ -72,7 +72,7 @@ function renderRows() {
       (row.status === "staged" ? ' · <a href="/admin/upload">Upload</a>' : "") +
       "</td></tr>").join("");
   }
-  document.getElementById("more").hidden = offset + items.length >= total;
+  document.getElementById("more").hidden = listState !== "ready" || items.length >= total;
   const skippedView = statusFilter === "skipped";
   document.getElementById("skip").hidden = skippedView;
   document.getElementById("skip").disabled = !canWrite;
@@ -84,7 +84,7 @@ function renderStart() {
   const chosen = items.filter((row) => picked.has(row.path)), stage = document.getElementById("stage");
   stage.textContent = chosen.length ? "Stage " + num(chosen.length) + " selected (" + bytes(chosen.reduce((sum, row) => sum + row.size, 0)) + ")" : "Stage next batch";
   // Ticked files that can't be staged don't fall back to the next batch.
-  stage.disabled = !canWrite || !enabled || busy || !(counts.candidate > 0) || chosen.some((row) => row.status !== "candidate");
+  stage.disabled = !canWrite || !enabled || busy || listState !== "ready" || !(counts.candidate > 0) || chosen.some((row) => row.status !== "candidate");
   const all = document.getElementById("all"), choices = items.filter(selectable);
   all.disabled = !choices.length;
   all.checked = choices.length > 0 && chosen.length === choices.length;
@@ -111,14 +111,23 @@ async function pollProgress() {
 }
 
 async function load(reset) {
-  if (reset) { offset = 0; items = []; }
+  // The ticks belong to the list being replaced, so they go before the new one is asked for.
+  if (reset) { items = []; picked.clear(); listState = "loading"; renderRows(); }
+  const mine = ++request;
   let data;
-  try { data = await api(query()); } catch (e) { toast(e.message); return; }
+  try { data = await api(query()); } catch (e) {
+    if (mine !== request) return;
+    if (listState === "loading") { listState = "failed"; renderRows(); }
+    toast(e.message);
+    return;
+  }
+  // A later filter, search or refresh has asked again meanwhile; its answer is the one to show.
+  if (mine !== request) return;
+  listState = "ready";
   enabled = data.enabled && !data.error;
   counts = data.counts || {};
   total = data.total || 0;
   items = reset ? data.items : items.concat(data.items);
-  if (reset) picked.clear();
   document.getElementById("off").hidden = data.enabled;
   const err = document.getElementById("root-error");
   err.hidden = !data.error;
@@ -152,7 +161,7 @@ document.getElementById("all").addEventListener("change", (e) => {
   renderRows();
 });
 document.getElementById("q").addEventListener("change", () => load(true));
-document.getElementById("more").addEventListener("click", () => { offset += 50; load(false); });
+document.getElementById("more").addEventListener("click", () => load(false));
 document.getElementById("scan").addEventListener("click", async () => {
   try {
     const out = await post("/api/intake/scan", {});

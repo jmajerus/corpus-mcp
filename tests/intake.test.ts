@@ -264,9 +264,13 @@ it("gives a running scan's progress with its job, and to anyone asking the serve
   try {
     const { port } = server.address() as { port: number };
     expect(await (await fetch(`http://127.0.0.1:${port}/api/intake/progress`)).json()).toEqual({ progress: null });
-    // An empty choice is not "the next batch".
-    const none = await fetch(`http://127.0.0.1:${port}/api/intake/stage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ paths: [] }) });
-    expect([none.ok, (await none.json()).error]).toEqual([false, "Choose files to stage."]);
+    // Only an object without paths means "the next batch".
+    for (const [action, bodies] of [["stage", [{ paths: [] }, { paths: [1] }, { paths: "A.pdf" }, [], ["A.pdf"], null, 5]], ["skip", [{}, null, []]], ["unskip", [{}, null, []]]] as const) {
+      for (const body of bodies) {
+        const res = await fetch(`http://127.0.0.1:${port}/api/intake/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        expect([action, body, res.status, (await res.json()).error]).toEqual([action, body, 400, expect.stringMatching(/^Choose files to /)]);
+      }
+    }
   } finally {
     await new Promise(resolve => server.close(resolve));
     stopPdfWorkers(); // The server starts them for the whole process.
