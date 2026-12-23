@@ -547,7 +547,7 @@ export function readUploadData(data: Buffer, ext: UploadExtension, filename: str
   try {
     return { sniff, extracted: extractUploadMetadata(data, ext, filename, sniff.problem) };
   } catch {
-    // Metadata too damaged to parse is no reason to refuse the file: like one with a problem, it gets its name's.
+    // Metadata too damaged to parse is no reason to refuse the file: like one with a problem, it gets its name's title.
     return { sniff, extracted: extractUploadMetadata(data, ext, filename, "unreadable") };
   }
 }
