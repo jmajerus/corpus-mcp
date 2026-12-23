@@ -36,7 +36,7 @@ export interface TitlePageScan {
 }
 
 /** Bump when scanTitlePage changes, so the indexer recomputes stored candidates (no re-extraction). */
-export const TITLE_PAGE_SCAN_VERSION = 6;
+export const TITLE_PAGE_SCAN_VERSION = 7;
 
 export interface ScanPage { page_index: number; section_path: string | null; text: string }
 
@@ -50,6 +50,10 @@ const PARTICLE = /^(?:de|da|di|del|della|der|den|van|von|la|le|du|dos|das|bin|ib
 const MAX_LONE_NAMES = 6;
 
 const SUFFIX = /^(?:jr|sr|ii|iii|iv)\.?$/i;
+
+/** A journal reference's year, volume, and issue or pages: "2021;33(1):e14058", "2021 Jan 4;33:12-20". */
+const JOURNAL_REFERENCE = /\b(?:19|20)\d\d\b[^;\n]{0,12};\s*\d+\s*[(:]/;
+const STARTS_WITH_REFERENCE = new RegExp(`^\\s*${JOURNAL_REFERENCE.source}`);
 
 function titleCase(word: string): string {
   return word.replace(/(^|[-'’])(\p{L})(\p{L}*)/gu, (_, sep: string, first: string, rest: string) => sep + first.toUpperCase() + rest.toLowerCase());
@@ -224,13 +228,17 @@ export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { f
       }
       if (stop < 0) about = { page_index: p.page_index, section: p.section_path, last: previous, carried: continues && !heading ? carried + 1 : 0 };
     }
-    for (const line of text.split("\n")) {
+    const lines = text.split("\n");
+    for (const [i, line] of lines.entries()) {
       const at = text.indexOf(line);
       const by = line.match(/^\s*(?:written\s+|edited\s+)?by\s+(.{3,100})$/i);
       if (by) for (const n of splitNames(by[1])) add(n, "by", p, at);
       // A copyright holder, unless the line is about a part of the book (a translation, notes, an introduction).
+      // A reference list can print a © too ("Chicago classification version 4.0©. Neurogastroenterol Motil.
+      // 2021;33(1):e14058."): what follows it there is a journal, even when its year is on the next line.
       const c = line.match(/(?:\bcopyright\b|©)/i);
-      if (c && !/\b(?:translation|notes|introduction|foreword|preface|afterword|illustrations?|cover|photograph\w*|design)\b[^©]*$/i.test(line.slice(0, c.index))) {
+      const cited = c && (JOURNAL_REFERENCE.test(line) || STARTS_WITH_REFERENCE.test(lines[i + 1] ?? ""));
+      if (c && !cited && !/\b(?:translation|notes|introduction|foreword|preface|afterword|illustrations?|cover|photograph\w*|design)\b[^©]*$/i.test(line.slice(0, c.index))) {
         const holder = line.slice(c.index! + c[0].length)
           .replace(/all rights reserved.*$/i, "").replace(/\bthis (?:book|work|edition)\b.*$/i, "")
           .replace(/(?:©|\(c\)|copyright)/gi, " ").replace(/\b(?:1[4-9]\d\d|20\d\d)\b(?:\s*[,–-]\s*\d{2,4})*/g, " ")
