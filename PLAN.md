@@ -1416,21 +1416,21 @@ copy of the reading and matching rules.
    on the main thread: staging an open book or a Library health folder. The scan's
    folder walk waits for the NAS without holding the thread, and it reads EPUB and
    Kindle files in the same worker, once each instead of twice.
-2. **Page samples.** For each candidate, the text of the pages that
-   `extractUploadMetadata` reads (a PDF's first 20 and last 2), its embedded
-   metadata, and the version of the extraction. Keyed by SHA-256, so a moved or
-   renamed file keeps its sample. A better reading rule is then applied to the
-   samples without reading the NAS again (about 37 GB in 2,700 files).
-3. **Findings.** Title, names, printed ISBNs and year from the sample, stamped with
-   `UPLOAD_METADATA_SCAN`; then the catalogue lookup, through the same collector and
-   cache as staging, at its throttled rate; then the cover.
-4. **Check files.** A button on the Intake page, separate from the scan, which only lists what is there. It runs
-   steps 2 and 3 on the ticked rows, or on everything ready when none are ticked, as a background job with the
-   same progress bar and a way to stop it. It is optional: a small import can be staged straight away and gets its
-   checks on the Upload page. Staging ticked rows (built 2026-12-23) lets a person stage the ones that checked well.
-5. **Row status.** Each row says not checked, checking, checked, or needs attention, and why, with filters for
-   these. It shows what was found and what needs attention before staging: no
-   author, no ISBN, or names the catalogue disagrees with.
+2. **Check files.** Built 2026-12-23 (`src/intake-check.ts`). A button on the Intake page, separate from the scan,
+   which only lists what is there. It runs on the ticked rows, or on every ready file not checked yet, with a
+   progress bar and a way to stop it. It reads each file, then asks the catalogues through the same collector and
+   cache as staging. It is optional: a small import can be staged straight away and gets its checks on the Upload
+   page. It is not a numbered job, since those run one at a time and a long check would hold up a refresh; it
+   waits while a scan, a batch or an apply runs.
+3. **Findings.** Built. `intake_checks` in `data.db`, keyed by SHA-256, so a moved file keeps them (a renamed one is
+   read again, since its title may come from its name). They hold what the reader returned, not page text, so they
+   are small. They are stamped with `UPLOAD_METADATA_SCAN` and the catalogue collector's version. Staging a checked
+   file reuses them and only copies the file.
+4. **Row status.** Built. Not checked, checking, checked, or needs attention and why, with filters for these.
+5. **Not built: page samples.** The text of the pages that `extractUploadMetadata` reads, kept so that a better
+   reading rule is applied without reading the NAS again (about 37 GB in 2,700 files). They would need their own
+   database. Worth it only if the rules keep changing after much of the folder has been checked.
+6. **Not built: covers at check.** Staging looks for them in the background, and none is a reason not to stage.
 
 **What is not saved.** Matches against the library and against other staged files.
 Both change with every batch, so they are worked out at staging and preview, as now.
@@ -1438,8 +1438,8 @@ Both change with every batch, so they are worked out at staging and preview, as 
 **Rules.** Staging still checks the file's hash against the scan's. A file with no
 findings yet, or stale ones, is read at staging as today, so preprocessing is never
 required. A person's edits live in the staged draft and are never overwritten by
-findings. Only `candidate` files are read, and the worker pauses for a scan or an
-apply. Samples of files that leave the intake folder are deleted after 30 days.
+findings. Only `candidate` files are read, and the check pauses for a scan or an
+apply. Findings of files that leave the intake folder are deleted after 30 days.
 
 **Each job is a file in and a result out.** The code that reads a file takes the
 file and its options, and returns plain JSON. It never opens `corpus.db` or `data.db`
@@ -1451,9 +1451,6 @@ catalogues' rate limits hold it back more than CPU does. OCR, embeddings (*Searc
 meaning*) and re-extracting the whole library might.
 
 **Decided 2026-12-23.** The pass starts on demand, with **Check files**, not after every scan.
-
-**Open question.** Where samples live: their own database keeps `data.db`, and its nightly backup, small, since
-they can be rebuilt.
 
 ## Known issues
 

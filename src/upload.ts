@@ -9,7 +9,7 @@ import { type DuplicateBook, GREYSCALE_COVER, candidateBooks, coverColour, ident
 import { editorsAmong } from "./creator-roles.js";
 import { isbn13, validIsbn } from "./isbn.js";
 import { type IsbnRecord, MISS_RETRY_MS } from "./isbn-lookup.js";
-import { COLLECTORS, catalogueEvidence } from "./collectors.js";
+import { COLLECTORS, catalogueEvidence, titlesMatch } from "./collectors.js";
 import { personName, squash } from "./titlepage.js";
 import { type Corpus, ToolError } from "./tools.js";
 import { pdfWorkers } from "./pdf-runner.js";
@@ -114,6 +114,9 @@ export interface StagedUploadRecord {
   isbn_lookup?: StagedIsbnLookup;
   source?: StagedSource;
 }
+
+/** What a file says of itself, and the draft made from it. */
+type BookFacts = Pick<StagedUploadRecord, "extracted" | "draft">;
 
 /** Where a file came from, when it was downloaded for this library (src/open-books.ts). */
 export type StagedSource = ({ kind: "otl"; otl_id: number } | { kind: "oapen"; handle: string }) & {
@@ -273,7 +276,7 @@ const isbnLookups = new Map<string, Promise<void>>();
 const ISBN_RETRY_MS = 10 * 60_000;
 
 /** The ISBNs a staged file is looked up by: its own, then those printed in it. */
-function lookupIsbns(rec: StagedUploadRecord): string[] {
+function lookupIsbns(rec: BookFacts): string[] {
   return [...new Set([rec.extracted.identifiers.isbn, ...rec.extracted.printed_isbns].filter((i): i is string => !!i))];
 }
 
@@ -287,10 +290,10 @@ function lookupKey(rec: StagedUploadRecord): string {
 const sameIsbns = (a: string | undefined, b: string) => {
   try { return !!a && JSON.stringify(JSON.parse(a).isbns) === JSON.stringify(JSON.parse(b).isbns); } catch { return false; }
 };
-const lookupTitle = (rec: StagedUploadRecord) => titleGuessed(rec) ? null : rec.draft.title;
+const lookupTitle = (rec: BookFacts) => titleGuessed(rec) ? null : rec.draft.title;
 
 /** Whether the draft's title is still the guess made from the file name. */
-function titleGuessed(rec: StagedUploadRecord): boolean {
+function titleGuessed(rec: BookFacts): boolean {
   return rec.extracted.metadata_source === "filename" && rec.draft.title === rec.extracted.title;
 }
 
@@ -323,7 +326,7 @@ export async function stagedLookupsSettled(): Promise<void> {
  * The same people in another order, or with other accents or spacing, are no reason to replace them.
  * Editors a person named keep the guess; an empty list doesn't, since the upload page sends one with every save.
  */
-function wrongGuess(rec: StagedUploadRecord, names: string[]): boolean {
+function wrongGuess(rec: BookFacts, names: string[]): boolean {
   const { extracted, draft } = rec;
   if (!extracted.authors_guessed || draft.editors?.length || JSON.stringify(draft.authors) !== JSON.stringify(extracted.authors)) return false;
   const people = (list: string[]) => JSON.stringify(list.map(squash).sort());
@@ -334,7 +337,7 @@ function wrongGuess(rec: StagedUploadRecord, names: string[]): boolean {
  * Fills a draft's empty fields from what the catalogues say, and replaces a title or authors that are only
  * a guess: never the file's own metadata, nor anything a person typed. Returns the fields filled.
  */
-export function fillFromLookup(rec: StagedUploadRecord, found: IsbnRecord): string[] {
+export function fillFromLookup(rec: BookFacts, found: IsbnRecord): string[] {
   const filled: string[] = [];
   const names = cleanAuthorList([...found.authors, ...found.editors]);
   if (names.length && (!rec.draft.authors.length || wrongGuess(rec, names))) {
@@ -411,6 +414,38 @@ function isbnLookupView(c: Corpus, config: Config, rec: StagedUploadRecord) {
 }
 
 /**
+ * What staging would make of a file already read, without staging it: its title, authors and year with the
+ * catalogues' help, and what a person should look at. The answers are cached, so staging needn't ask again.
+ */
+export async function checkMetadata(c: Corpus, config: Config, read: UploadFileRead) {
+  const { extracted } = read;
+  const rec: BookFacts = { extracted, draft: { title: extracted.title, authors: extracted.authors, ...(extracted.editors?.length ? { editors: extracted.editors } : {}), year: extracted.year, tags: [] } };
+  const isbns = lookupIsbns(rec), reasons: string[] = [];
+  let isbn: string | null = isbns[0] ?? null, error: string | undefined;
+  if (!isbns.length) reasons.push("No ISBN found.");
+  else if (config.isbnLookup) {
+    const title = lookupTitle(rec);
+    const evidence = await catalogueEvidence(c.data, isbns, { title, firstFound: true });
+    const found = evidence.chosen?.record;
+    error = evidence.error;
+    if (error) reasons.push(`The ISBN lookup failed (${error}). Check it again later.`);
+    if (found) {
+      isbn = evidence.chosen!.isbn;
+      if (title && found.title && !titlesMatch(found.title, title)) reasons.push(`The catalogue gives ISBN ${isbn} to “${found.title}”.`);
+      const names = [...found.authors, ...found.editors];
+      const words = (list: string[]) => new Set(list.flatMap(name => normal(name).split(" ")).filter(word => word.length > 2));
+      const own = extracted.authors_guessed ? new Set<string>() : words(extracted.authors), theirs = words(names);
+      if (own.size && theirs.size && ![...own].some(word => theirs.has(word))) {
+        reasons.push(`The file names ${extracted.authors.join(", ")}; the catalogue names ${names.join(", ")}.`);
+      }
+      fillFromLookup(rec, found);
+    }
+  }
+  if (!rec.draft.authors.length) reasons.unshift("No author found.");
+  return { title: rec.draft.title, authors: rec.draft.authors, year: rec.draft.year, isbn, reasons, failed: !!error };
+}
+
+/**
  * The ISBN a new book is given in Calibre: the one the catalogues answered for, else the file's own, else
  * the only one printed in it. Not a guess among several printed ISBNs (print and ebook, or adverts).
  */
@@ -447,7 +482,7 @@ interface StageOptions {
   tags?: string[];
 }
 /** `filename` is the name to stage it under, which for a symlink isn't its target's. */
-type StageFileOptions = StageOptions & { filename: string };
+type StageFileOptions = StageOptions & { filename: string; known?: UploadFileRead };
 
 function assertUploadSize(bytes: number): void {
   if (!bytes) throw new ToolError("The uploaded file is empty.");
@@ -570,7 +605,7 @@ export async function stageFile(c: Corpus, config: Config, source: string, sha25
   const { cleanName, ext } = parseUploadExtension(opts.filename);
   const incoming = await incomingFile(config);
   try {
-    const { read, ...file } = await readUpload({ source, filename: cleanName, ext, copyTo: incoming, sha256 });
+    const { read, ...file } = await readUpload({ source, filename: cleanName, ext, copyTo: incoming, sha256, known: opts.known });
     if (!read) return null;
     const record = recordStaged(config, cleanName, { ...file, ...read }, binPath => fs.renameSync(incoming, binPath), actor, opts);
     stagedCover(config, record);

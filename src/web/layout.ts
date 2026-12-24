@@ -131,15 +131,16 @@ async function post(path, body) {
   if (!res.ok) throw new Error(out.error || "Request failed (" + res.status + ")");
   return out;
 }
-/** An intake scan's or staging batch's progress: a bar, and how far it has got. */
+/** An intake scan's, staging batch's or check's progress: a bar, and how far it has got. */
 function progressHtml(p) {
   const files = (n) => num(n) + " file" + (n === 1 ? "" : "s");
   const text = p.phase === "library" ? "Checking which files the library already has…"
     : p.phase === "listing" ? "Listing the intake folder… " + files(p.done) + " found so far"
+    : p.phase === "waiting" ? "Paused while other work runs. Checked " + num(p.done) + " of " + files(p.total)
     : p.phase === "checking" ? "Checked " + num(p.done) + " of " + files(p.total)
     : "Staged " + num(p.done) + " of " + files(p.total) + ", " + bytes(p.bytes) + " of " + bytes(p.total_bytes);
   const part = p.total_bytes ? p.bytes / p.total_bytes : p.total ? p.done / p.total : null;
-  return '<progress aria-label="' + (p.kind === "scan" ? "Intake scan" : "Staging") + '"' + (part === null ? "" : ' max="1" value="' + part.toFixed(3) + '"') + "></progress>" +
+  return '<progress aria-label="' + (p.kind === "scan" ? "Intake scan" : p.kind === "check" ? "Checking files" : "Staging") + '"' + (part === null ? "" : ' max="1" value="' + part.toFixed(3) + '"') + "></progress>" +
     "<div>" + esc(text) + "</div>" + (p.file ? '<div class="note" style="overflow-wrap:anywhere">Reading ' + esc(p.file) + "</div>" : "");
 }
 function toast(message) {

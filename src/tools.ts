@@ -33,11 +33,11 @@ export { validIsbn };
 
 export class ToolError extends Error {}
 
-/** How far an intake scan or a staging batch has got, for the pages that show it. */
+/** How far an intake scan, a staging batch or a check of ready files has got, for the pages that show it. */
 export interface IntakeProgress {
-  kind: "scan" | "stage";
-  /** A scan checks the library's own files, lists the intake directory, then checks each file in it. */
-  phase: "library" | "listing" | "checking" | "staging";
+  kind: "scan" | "stage" | "check";
+  /** A scan checks the library's own files, lists the intake directory, then checks each file in it. A check waits for other work. */
+  phase: "library" | "listing" | "checking" | "staging" | "waiting";
   /** Files found (listing) or finished with. */
   done: number;
   /** How many there are; null while that isn't known. */
@@ -46,6 +46,16 @@ export interface IntakeProgress {
   total_bytes?: number;
   /** The file being read now. */
   file?: string;
+}
+
+/** The check of ready intake files under way, or the last one (src/intake-check.ts). */
+export interface IntakeCheck {
+  /** Null once it has ended. */
+  progress: IntakeProgress | null;
+  stopping: boolean;
+  /** What it did, once it has ended. */
+  summary: string | null;
+  finished: Promise<void>;
 }
 
 /** The read-only index, the read-write primary data, the mirrored book files, and the tag vocabulary. */
@@ -57,6 +67,7 @@ export interface Corpus {
   intakeStaging?: string;
   /** Set while an intake scan or a staging batch runs. */
   intakeProgress?: IntakeProgress;
+  intakeCheck?: IntakeCheck;
   db: DB; data: DataStore; booksRoot: string; vocabulary: Vocabulary;
   /** Where the vocabulary comes from, when it is a file (the server); tests pass a Vocabulary alone. */
   vocabularySource?: VocabularySource;

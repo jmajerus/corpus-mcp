@@ -4,6 +4,9 @@ import path from "node:path";
 import { readCatalogue } from "./calibre.js";
 import type { Config } from "./config.js";
 import type { DataStore } from "./data.js";
+import { normal, normalAuthorsKey } from "./duplicates.js";
+import { CHECK_JOIN, CHECK_VERSION, type CheckResult, checkCounts, knownRead, pruneChecks } from "./intake-findings.js";
+import { isbn13, validIsbn } from "./isbn.js";
 import { type Corpus, type IntakeProgress, ToolError } from "./tools.js";
 import {
   MAX_BATCH_BYTES,
@@ -38,6 +41,10 @@ export interface IntakeFile {
   staged_id: string | null;
   book_id: string | null;
   seen_at: string;
+  /** What Check files found; null when it hasn't been checked. */
+  check: CheckResult & { checked_at: string } | null;
+  /** Library books it looks like, worked out now from what the check found. */
+  looks_like: { id: string; title: string }[];
 }
 
 interface IntakeDbRow {
@@ -206,7 +213,7 @@ export async function walkIntake(root: string, found: (files: number) => void = 
 const INTAKE_PAUSE = "An intake scan is running. Stage or skip files after it finishes.";
 const ROOT_KEY = "intake_root";
 
-function assertIntakeIdle(c: Corpus): void {
+export function assertIntakeIdle(c: Corpus): void {
   const busy = c.intakePaused ?? c.intakeStaging;
   if (busy) throw new ToolError(busy);
 }
@@ -215,7 +222,7 @@ function assertIntakeIdle(c: Corpus): void {
  * Remembers the canonical intake directory. A different mount reuses relative paths, so the
  * previous ledger is dropped rather than treated as the same files.
  */
-function adoptIntakeRoot(c: Corpus, config: Config): { root: string; reset: boolean } {
+export function adoptIntakeRoot(c: Corpus, config: Config): { root: string; reset: boolean } {
   const root = assertIntakeRoot(config);
   const stored = c.data.prepare("SELECT value FROM meta WHERE key = ?").pluck().get(ROOT_KEY) as string | undefined;
   if (stored === root) return { root, reset: false };
@@ -473,10 +480,8 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
     for (const rel of c.data.prepare("SELECT path FROM intake_files WHERE status IN ('candidate', 'problem', 'too_large')").pluck().all() as string[]) {
       if (!seenPaths.has(rel)) { hide.run(now(), rel); missing++; }
     }
-    const counts = emptyCounts();
-    for (const row of c.data.prepare("SELECT status, COUNT(*) AS n FROM intake_files GROUP BY status").all() as { status: IntakeStatus; n: number }[]) {
-      counts[row.status] = row.n;
-    }
+    pruneChecks(c.data);
+    const counts = statusCounts(c.data);
     log(`Scanned ${seen} ebook files (${unchanged} unchanged). ` +
       `${counts.present} already in the library, ${counts.candidate} to review, ${counts.staged} staged on the Upload page, ` +
       `${counts.problem} damaged or blocked, ${counts.too_large} too large` +
@@ -492,56 +497,116 @@ export async function scanIntake(c: Corpus, config: Config, log: (text: string) 
   }
 }
 
+function statusCounts(data: DataStore): Record<IntakeStatus, number> {
+  const counts = emptyCounts();
+  for (const row of data.prepare("SELECT status, COUNT(*) AS n FROM intake_files GROUP BY status").all() as { status: IntakeStatus; n: number }[]) {
+    if (row.status in counts) counts[row.status] = row.n;
+  }
+  return counts;
+}
+
 function emptyCounts(): Record<IntakeStatus, number> {
   return { present: 0, candidate: 0, staged: 0, applied: 0, skipped: 0, problem: 0, too_large: 0, absent: 0 };
 }
 
-function presentRow(row: IntakeDbRow): IntakeFile {
-  let authors: string[] = [];
-  try { authors = row.authors ? JSON.parse(row.authors) as string[] : []; } catch { authors = []; }
-  return { ...row, authors };
+type CheckedDbRow = IntakeDbRow & { check_result: string | null; checked_at: string | null };
+const CHECKED_ROWS = `SELECT f.*, k.result AS check_result, k.checked_at FROM intake_files f ${CHECK_JOIN}`;
+
+function presentRows(c: Corpus, rows: CheckedDbRow[]): IntakeFile[] {
+  const similar = rows.some(row => row.check_result && row.status === "candidate") ? libraryLookup(c) : null;
+  return rows.map(({ check_result, checked_at, ...row }) => {
+    let authors: string[] = [];
+    try { authors = row.authors ? JSON.parse(row.authors) as string[] : []; } catch { authors = []; }
+    const check = check_result ? { ...JSON.parse(check_result) as CheckResult, checked_at: checked_at! } : null;
+    return { ...row, authors, check, looks_like: check && similar && row.status === "candidate" ? similar(row.title, authors, check.isbn) : [] };
+  });
 }
 
-export function listIntake(c: Corpus, config: Config, query: { status?: string; q?: string; limit?: number; offset?: number } = {}) {
+type LibraryLookup = (title: string | null, authors: string[], isbn: string | null) => { id: string; title: string }[];
+const lookups = new WeakMap<Corpus["db"], { version: number; lookup: LibraryLookup }>();
+
+/**
+ * Finds indexed books with a file's ISBN, or its title and authors. Only a hint: the Upload page compares
+ * more, and the library may change before then, so it is never saved.
+ */
+function libraryLookup(c: Corpus): LibraryLookup {
+  // The page asks every second while files are checked; the index changes only when it is refreshed.
+  const version = c.db.pragma("data_version", { simple: true }) as number, kept = lookups.get(c.db);
+  if (kept?.version === version) return kept.lookup;
+  const byKey = new Map<string, { id: string; title: string }[]>();
+  const add = (key: string | null, book: { id: string; title: string }) => { if (key) byKey.set(key, [...byKey.get(key) ?? [], book]); };
+  const isbnKey = (raw: string | null) => { const valid = raw && validIsbn(raw); return valid ? `isbn ${isbn13(valid)}` : null; };
+  const nameKey = (title: string | null, authors: string[]) => {
+    const t = normal(title ?? ""), a = normalAuthorsKey(authors);
+    return t && a ? `name ${t}|${a}` : null;
+  };
+  for (const b of c.db.prepare("SELECT id, title, authors, isbn FROM books").all() as { id: string; title: string; authors: string; isbn: string | null }[]) {
+    const book = { id: b.id, title: b.title };
+    add(isbnKey(b.isbn), book);
+    add(nameKey(b.title, JSON.parse(b.authors) as string[]), book);
+  }
+  const lookup: LibraryLookup = (title, authors, isbn) => [...new Set([isbnKey(isbn), nameKey(title, authors)].flatMap(key => (key && byKey.get(key)) || []))].slice(0, 3);
+  lookups.set(c.db, { version, lookup });
+  return lookup;
+}
+
+/** The state of these files now, for a page that shows them while they are being checked. */
+export function intakeRows(c: Corpus, paths: string[]) {
+  const get = c.data.prepare(`${CHECKED_ROWS} WHERE f.path = @path`);
+  const rows = paths.map(rel => get.get({ version: CHECK_VERSION, path: safeRelative(rel) }) as CheckedDbRow | undefined).filter(row => !!row);
+  return { items: presentRows(c, rows), checks: checkCounts(c.data), counts: statusCounts(c.data) };
+}
+
+/** What the Intake page follows while anything runs. */
+export function intakeActivity(c: Corpus) {
+  const check = c.intakeCheck;
+  return { progress: c.intakeProgress ?? null, check: check ? { progress: check.progress, stopping: check.stopping, summary: check.summary } : null };
+}
+
+/** Filters of the ready list by what Check files found. */
+const CHECK_FILTERS: Record<string, string> = { unchecked: "k.sha256 IS NULL", attention: "k.attention = 1", ok: "k.attention = 0" };
+
+export function listIntake(c: Corpus, config: Config, query: { status?: string; check?: string; q?: string; limit?: number; offset?: number } = {}) {
   const availability = intakeAvailability(config);
-  const counts = emptyCounts();
   let reset = false;
   if (availability.enabled && !availability.error) {
     reset = adoptIntakeRoot(c, config).reset;
     if (!reset) reconcileStaged(c, config);
   }
-  for (const row of c.data.prepare("SELECT status, COUNT(*) AS n FROM intake_files GROUP BY status").all() as { status: IntakeStatus; n: number }[]) {
-    if (row.status in counts) counts[row.status] = row.n;
-  }
+  const counts = statusCounts(c.data);
   const status = query.status && (INTAKE_STATUSES as readonly string[]).includes(query.status) ? query.status : "candidate";
-  const where = ["status = @status"];
-  const params: Record<string, unknown> = { status };
+  const where = ["f.status = @status"];
+  const params: Record<string, unknown> = { status, version: CHECK_VERSION };
+  const check = status === "candidate" && query.check && Object.hasOwn(CHECK_FILTERS, query.check) ? query.check : null;
+  if (check) where.push(CHECK_FILTERS[check]);
   if (query.q?.trim()) {
-    where.push("(lower(path) LIKE @q OR lower(COALESCE(title, '')) LIKE @q)");
+    where.push("(lower(f.path) LIKE @q OR lower(COALESCE(f.title, '')) LIKE @q)");
     params.q = `%${query.q.trim().toLowerCase()}%`;
   }
   const filtered = `WHERE ${where.join(" AND ")}`;
-  const total = c.data.prepare(`SELECT COUNT(*) FROM intake_files ${filtered}`).pluck().get(params) as number;
+  const total = c.data.prepare(`SELECT COUNT(*) FROM intake_files f ${CHECK_JOIN} ${filtered}`).pluck().get(params) as number;
   const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
   const offset = Math.max(query.offset ?? 0, 0);
-  const items = (c.data.prepare(`SELECT * FROM intake_files ${filtered} ORDER BY path LIMIT @limit OFFSET @offset`)
-    .all({ ...params, limit, offset }) as IntakeDbRow[]).map(presentRow);
+  const items = presentRows(c, c.data.prepare(`${CHECKED_ROWS} ${filtered} ORDER BY f.path LIMIT @limit OFFSET @offset`)
+    .all({ ...params, limit, offset }) as CheckedDbRow[]);
   const staging = stagedUploadState(config);
   return {
     ...availability,
     counts,
     total,
     status,
+    check_filter: check,
+    checks: checkCounts(c.data),
     limit,
     offset,
     items,
     reset,
-    progress: c.intakeProgress ?? null,
+    ...intakeActivity(c),
     staging: { files: staging.files, bytes: staging.bytes, max_files: MAX_STAGED_FILES, max_bytes: MAX_STAGED_TOTAL_BYTES },
   };
 }
 
-function safeRelative(rel: string): string {
+export function safeRelative(rel: string): string {
   if (!rel || rel.includes("\0") || rel.startsWith("/") || rel.includes("\\")) throw new ToolError("Choose a file from the intake list.");
   const parts = rel.split("/");
   if (parts.some(part => !part || part === "." || part === "..")) throw new ToolError("Choose a file from the intake list.");
@@ -549,7 +614,7 @@ function safeRelative(rel: string): string {
 }
 
 /** The real path of a file in the intake directory. Asynchronous, since the directory is a network share. */
-async function resolveIntakeFile(root: string, rel: string): Promise<string> {
+export async function resolveIntakeFile(root: string, rel: string): Promise<string> {
   const safe = safeRelative(rel);
   const full = path.resolve(root, ...safe.split("/"));
   const back = path.relative(root, full);
@@ -642,7 +707,7 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
       if (!real) continue;
       const st = await fs.promises.stat(real);
       const record = st.size === row.size && Math.round(st.mtimeMs) === row.mtime_ms && row.sha256
-        ? await stageFile(c, config, real, row.sha256, actor, { filename: path.posix.basename(row.path), sourceDir: path.dirname(real), tags: intakeTags(row.path) })
+        ? await stageFile(c, config, real, row.sha256, actor, { filename: path.posix.basename(row.path), sourceDir: path.dirname(real), tags: intakeTags(row.path), known: knownRead(c.data, row.sha256, path.posix.basename(row.path)) })
         : null;
       if (!record) {
         note.run("Changed since the last scan. Scan again before staging it.", now(), row.path);

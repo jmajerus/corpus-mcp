@@ -560,6 +560,18 @@ file that was staged earlier is not new on a rescan; it waits on the Upload page
 A file still being copied to the NAS during a scan is checked again on the next
 scan and counts as changed there.
 
+**Check files** is optional. It reads the ticked files, or every ready file not checked yet, and looks up their
+ISBNs, without staging anything. Each row then says **Checked** or **Needs attention**, with the reason: no author,
+no ISBN, a catalogue title or names that disagree with the file's, or a lookup that failed. It also names a library
+book with the same ISBN, or the same title and authors. The buttons above the list show only the files not checked,
+needing attention, or checked. A file found damaged or with DRM moves to **Damaged or DRM**.
+
+A check runs in the background, and any tab shows its progress. It waits
+while a scan, a batch or an upload runs. **Stop checking** ends it after the current file. Findings are kept by the
+file's contents, so stopping, rescanning or moving a file doesn't lose them, and staging a checked file uses them.
+Covers and comparison with the library's copies are still worked out on the Upload page. A small import can skip
+the check: files staged unchecked are read then, as before.
+
 **Stage next batch** copies ready files into the Upload staging area until this
 batch reaches what one preview can hold (250 MB), and until the staging area
 holds 100 files or 500 MB. Folder names become suggested tags (generic names such as

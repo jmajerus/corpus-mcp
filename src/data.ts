@@ -6,7 +6,7 @@ import path from "node:path";
  * data.db: primary data that cannot be rebuilt from the books (pinned citekeys now, quotes next).
  * Unlike the index it is never deleted or regenerated, and `corpus-mcp backup` copies it nightly.
  */
-export const DATA_SCHEMA_VERSION = 22;
+export const DATA_SCHEMA_VERSION = 23;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -182,6 +182,17 @@ CREATE TABLE IF NOT EXISTS intake_files (
   seen_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS intake_files_status ON intake_files(status, path);
+-- What checking an intake file before staging found (src/intake-findings.ts). Can be rebuilt by checking again.
+CREATE TABLE IF NOT EXISTS intake_checks (
+  sha256 TEXT PRIMARY KEY,
+  version TEXT NOT NULL,             -- of the reader and the catalogue collector
+  filename TEXT NOT NULL,            -- the name it was read under
+  read TEXT,                         -- JSON: what the file says of itself, which staging reuses
+  result TEXT NOT NULL,              -- JSON: year, isbn, and reasons to look at it
+  attention INTEGER NOT NULL,
+  failed INTEGER NOT NULL,           -- a lookup failed; worth another try
+  checked_at TEXT NOT NULL
+);
 -- SHA-256 of each Calibre format file, keyed by path|size|mtime, so a later intake scan does not read it again.
 CREATE TABLE IF NOT EXISTS intake_format_hashes (
   stamp TEXT PRIMARY KEY,

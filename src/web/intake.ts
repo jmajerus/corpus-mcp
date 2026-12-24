@@ -11,19 +11,22 @@ export const INTAKE_HTML = page({
 `,
   body: `
 <h1>Intake from the master directory</h1>
-<p class="sub">Scan a read-only directory of ebook files and stage a batch for the <a href="/admin/upload">Upload</a> page. Exact copies already in Calibre are skipped. Nothing is added until you preview and apply there, and nothing on the NAS is moved or deleted.</p>
+<p class="sub">Scan a read-only directory of ebook files and stage a batch for the <a href="/admin/upload">Upload</a> page. Check files, if you like, reads them and looks up their ISBNs first, so you can choose which to stage. Exact copies already in Calibre are skipped. Nothing is added until you preview and apply there, and nothing on the NAS is moved or deleted.</p>
 <p id="off" class="note" hidden>Intake is off until <code>CORPUS_INTAKE_ROOT</code> is a read-only mount of the master ebook directory. Mount it on this host (a read-only NFS or CIFS share, or a read-only bind into the container). Do not point it at the Calibre library.</p>
 <p id="root-error" class="warning" hidden></p>
 <p id="root" class="note"></p>
 <div class="actions">
   <button type="button" id="scan" class="primary" disabled>Scan directory</button>
+  <button type="button" id="check" disabled>Check files</button>
   <button type="button" id="stage" disabled>Stage next batch</button>
   <a href="/admin/upload">Review staged files</a>
   <span id="room" class="note"></span>
 </div>
 <div id="progress" hidden></div>
+<div id="check-progress" hidden></div>
 <p id="notice" role="status" aria-live="polite"></p>
 <div class="filters" id="filters"></div>
+<div class="filters" id="check-filters" hidden></div>
 <div class="actions">
   <input type="search" id="q" placeholder="Path or title" aria-label="Filter the list">
   <button type="button" id="skip" disabled>Leave selected on the NAS</button>
@@ -32,12 +35,13 @@ export const INTAKE_HTML = page({
 <div class="scroll"><table><thead><tr><th><input type="checkbox" id="all" aria-label="Select all files shown"></th><th>File</th><th>Title</th><th class="num">Size</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
 <button type="button" class="more" id="more" hidden>Load more</button>`,
   script: `
-let statusFilter = "candidate", items = [], total = 0, canWrite = false, enabled = false, counts = {}, picked = new Set(), listState = "loading", request = 0, busy = false, staging = false, progressTimer = null;
+let statusFilter = "candidate", checkFilter = "", checks = {}, check = null, drawn = [], items = [], total = 0, canWrite = false, enabled = false, counts = {}, picked = new Set(), listState = "loading", request = 0, busy = false, staging = false, progressTimer = null;
 const STATUS_LABELS = {
   candidate: "Ready to review", present: "Already in the library", staged: "Staged for upload",
   applied: "Added", skipped: "Left on the NAS", problem: "Damaged or DRM", too_large: "Too large",
   absent: "No longer on the NAS"
 };
+const CHECK_LABELS = { "": "All ready", unchecked: "Not checked", attention: "Needs attention", ok: "Checked" };
 const ORDER = ["candidate", "present", "staged", "applied", "skipped", "problem", "too_large", "absent"];
 const dismissible = (row) => row.status === "candidate" || row.status === "problem" || row.status === "too_large";
 const selectable = (row) => dismissible(row) || row.status === "skipped";
@@ -45,6 +49,7 @@ const selectable = (row) => dismissible(row) || row.status === "skipped";
 function query() {
   const params = new URLSearchParams();
   params.set("status", statusFilter);
+  if (statusFilter === "candidate" && checkFilter) params.set("check", checkFilter);
   params.set("limit", "50");
   params.set("offset", String(items.length));
   const q = document.getElementById("q").value.trim();
@@ -55,6 +60,25 @@ function query() {
 function renderFilters() {
   document.getElementById("filters").innerHTML = ORDER.map((key) =>
     '<button type="button" data-status="' + key + '" aria-pressed="' + (statusFilter === key) + '">' + esc(STATUS_LABELS[key]) + " " + num(counts[key] || 0) + "</button>").join("");
+  const box = document.getElementById("check-filters");
+  box.hidden = statusFilter !== "candidate";
+  box.innerHTML = Object.keys(CHECK_LABELS).map((key) =>
+    '<button type="button" data-check="' + key + '" aria-pressed="' + (checkFilter === key) + '">' + esc(CHECK_LABELS[key]) + " " + num((key ? checks[key] : counts.candidate) || 0) + "</button>").join("");
+}
+
+const checkingNow = () => !!(check && check.progress);
+
+/** What Check files says about a ready file, under its status. */
+function checkHtml(row) {
+  if (row.status !== "candidate") return "";
+  if (checkingNow() && check.progress.file === row.path) return '<br><span class="badge"><span class="sign" aria-hidden="true">…</span>Checking</span>';
+  if (!row.check) return '<br><span class="note">Not checked</span>';
+  const facts = [row.check.isbn ? "ISBN " + row.check.isbn : "", row.check.year || ""].filter(Boolean).join(" · ");
+  return "<br>" + (row.check.reasons.length
+    ? '<span class="badge warn"><span class="sign" aria-hidden="true">!</span>Needs attention</span>' + row.check.reasons.map((r) => '<br><span class="warning">' + esc(r) + "</span>").join("")
+    : '<span class="badge good"><span class="sign" aria-hidden="true">✓</span>Checked</span>') +
+    (facts ? '<br><span class="note">' + esc(facts) + "</span>" : "") +
+    (row.looks_like || []).map((b) => '<br><span class="note">Looks like <a href="/admin/books/' + seg(b.id) + '">' + esc(b.id) + "</a> " + esc(b.title) + "</span>").join("");
 }
 
 function renderRows() {
@@ -62,15 +86,8 @@ function renderRows() {
   if (!items.length) {
     body.innerHTML = '<tr><td colspan="5" class="empty">' + (listState === "loading" ? "Loading…" : listState === "failed" ? "The list could not be loaded. Choose a filter to try again." : enabled ? "Nothing in this list." : "Intake is off.") + "</td></tr>";
   } else {
-    body.innerHTML = items.map((row) => "<tr><td>" +
-      (selectable(row) ? '<input type="checkbox" data-path="' + esc(row.path) + '" aria-label="Select ' + esc(row.path) + '"' + (picked.has(row.path) ? " checked" : "") + ">" : "") +
-      '</td><td class="path">' + esc(row.path) + "</td><td>" + esc(row.title || "") +
-      (row.authors && row.authors.length ? '<br><span class="note">' + esc(row.authors.join(", ")) + "</span>" : "") +
-      (row.problem ? '<br><span class="warning">' + esc(row.problem) + "</span>" : "") +
-      '</td><td class="num">' + bytes(row.size) + "</td><td>" +
-      (row.book_id ? '<a href="/admin/books/' + seg(row.book_id) + '">' + esc(STATUS_LABELS[row.status] || row.status) + "</a>" : esc(STATUS_LABELS[row.status] || row.status)) +
-      (row.status === "staged" ? ' · <a href="/admin/upload">Upload</a>' : "") +
-      "</td></tr>").join("");
+    drawn = items.map(rowHtml);
+    body.innerHTML = drawn.join("");
   }
   document.getElementById("more").hidden = listState !== "ready" || items.length >= total;
   const skippedView = statusFilter === "skipped";
@@ -79,6 +96,17 @@ function renderRows() {
   document.getElementById("unskip").hidden = !skippedView;
   document.getElementById("unskip").disabled = !canWrite;
   renderStart();
+}
+function rowHtml(row) {
+  return "<tr><td>" +
+      (selectable(row) ? '<input type="checkbox" data-path="' + esc(row.path) + '" aria-label="Select ' + esc(row.path) + '"' + (picked.has(row.path) ? " checked" : "") + ">" : "") +
+      '</td><td class="path">' + esc(row.path) + "</td><td>" + esc(row.title || "") +
+      (row.authors && row.authors.length ? '<br><span class="note">' + esc(row.authors.join(", ")) + "</span>" : "") +
+      (row.problem ? '<br><span class="warning">' + esc(row.problem) + "</span>" : "") +
+      '</td><td class="num">' + bytes(row.size) + "</td><td>" +
+      (row.book_id ? '<a href="/admin/books/' + seg(row.book_id) + '">' + esc(STATUS_LABELS[row.status] || row.status) + "</a>" : esc(STATUS_LABELS[row.status] || row.status)) +
+      (row.status === "staged" ? ' · <a href="/admin/upload">Upload</a>' : "") +
+      checkHtml(row) + "</td></tr>";
 }
 function renderStart() {
   const chosen = items.filter((row) => picked.has(row.path)), stage = document.getElementById("stage");
@@ -89,7 +117,47 @@ function renderStart() {
   all.disabled = !choices.length;
   all.checked = choices.length > 0 && chosen.length === choices.length;
   all.indeterminate = chosen.length > 0 && !all.checked;
+  const button = document.getElementById("check"), checking = checkingNow();
+  button.textContent = checking ? (check.stopping ? "Stopping…" : "Stop checking") : chosen.length ? "Check " + num(chosen.length) + " selected" : "Check files";
+  button.disabled = !canWrite || !enabled || (checking ? check.stopping
+    : busy || listState !== "ready" || !(counts.candidate > 0) || chosen.some((row) => row.status !== "candidate"));
   document.getElementById("scan").disabled = !canWrite || !enabled || busy;
+}
+
+/** Shows a check under way, and each shown file's findings as they come. Scans and batches may run beside it: it waits for them. */
+function showCheck(next) {
+  const before = check, box = document.getElementById("check-progress");
+  check = next;
+  const p = checkingNow() ? check.progress : null, was = before && before.progress;
+  box.hidden = !p;
+  box.innerHTML = p ? progressHtml(p) : "";
+  if (was && !p) document.getElementById("notice").textContent = (check && check.summary) || "";
+  if (JSON.stringify([was && was.done, was && was.file]) !== JSON.stringify([p && p.done, p && p.file])) refreshRows();
+}
+async function refreshRows() {
+  if (listState !== "ready" || !items.length) return;
+  const mine = request;
+  let data;
+  try { data = await post("/api/intake/rows", { paths: items.map((row) => row.path) }); } catch { return; }
+  if (mine !== request) return;
+  const now = new Map(data.items.map((row) => [row.path, row])), rows = document.getElementById("rows").children;
+  checks = data.checks;
+  counts = data.counts;
+  items = items.map((row) => {
+    const fresh = now.get(row.path) || row;
+    // Found damaged, or staged elsewhere: it can't be staged with the others any more.
+    if (fresh.status !== row.status) picked.delete(row.path);
+    return fresh;
+  });
+  // Only rows that differ are redrawn, so a tick box in use keeps its place.
+  items.forEach((row, i) => {
+    const html = rowHtml(row);
+    if (drawn[i] === html) return;
+    drawn[i] = html;
+    rows[i].outerHTML = html;
+  });
+  renderFilters();
+  renderStart();
 }
 
 /** Shows a scan or batch under way, whoever started it and in whichever tab, and the new list once it ends. */
@@ -100,13 +168,15 @@ function showProgress(p) {
   box.hidden = !p;
   box.innerHTML = p ? progressHtml(p) : "";
   clearTimeout(progressTimer);
-  if (busy) progressTimer = setTimeout(pollProgress, 1000);
+  if (busy || checkingNow()) progressTimer = setTimeout(pollProgress, 1000);
   renderStart();
   return was && !busy;
 }
 async function pollProgress() {
   try {
-    if (showProgress((await api("/api/intake/progress")).progress)) await load(true);
+    const now = await api("/api/intake/progress");
+    showCheck(now.check);
+    if (showProgress(now.progress)) await load(true);
   } catch { progressTimer = setTimeout(pollProgress, 3000); }
 }
 
@@ -126,6 +196,7 @@ async function load(reset) {
   listState = "ready";
   enabled = data.enabled && !data.error;
   counts = data.counts || {};
+  checks = data.checks || {};
   total = data.total || 0;
   items = reset ? data.items : items.concat(data.items);
   document.getElementById("off").hidden = data.enabled;
@@ -139,6 +210,7 @@ async function load(reset) {
   document.getElementById("room").textContent = data.enabled
     ? num(room.files) + " of " + num(room.max_files) + " files staged, " + bytes(room.bytes) + " of " + bytes(room.max_bytes)
     : "";
+  showCheck(data.check || null);
   showProgress(data.progress);
   renderFilters();
   renderRows();
@@ -149,6 +221,24 @@ document.getElementById("filters").addEventListener("click", (e) => {
   if (!button) return;
   statusFilter = button.dataset.status;
   load(true);
+});
+document.getElementById("check-filters").addEventListener("click", (e) => {
+  const button = e.target.closest("button[data-check]");
+  if (!button) return;
+  checkFilter = button.dataset.check;
+  load(true);
+});
+document.getElementById("check").addEventListener("click", async () => {
+  const stop = checkingNow(), paths = [...picked];
+  try {
+    const out = await post(stop ? "/api/intake/check/stop" : "/api/intake/check", !stop && paths.length ? { paths } : {});
+    if (!stop) {
+      document.getElementById("notice").textContent = "";
+      // Under way as far as this page knows, so a check that ends before the first poll is still reported.
+      check = { progress: { kind: "check", phase: "checking", done: 0, total: out.files } };
+    }
+  } catch (e) { toast(e.message); }
+  pollProgress();
 });
 document.getElementById("rows").addEventListener("change", (e) => {
   const path = e.target.getAttribute("data-path");
