@@ -564,7 +564,8 @@ scan and counts as changed there.
 batch reaches what one preview can hold (250 MB), and until the staging area
 holds 100 files or 500 MB. Folder names become suggested tags (generic names such as
 `ebooks` and `downloads` are dropped) and are not used to identify the book.
-**Leave selected on the NAS** marks files so the next scan does not offer them
+Tick files to stage just those: the button then reads **Stage 3 selected**, with their size, and the same limits
+apply. The box in the table's heading ticks every file shown. **Leave selected on the NAS** marks files so the next scan does not offer them
 again until the file itself changes. A file that is gone on the next scan is
 **No longer on the NAS** and drops out of the ready list. A file that comes back is hashed again. Changing
 `CORPUS_INTAKE_ROOT` clears the ledger, because the same relative path would

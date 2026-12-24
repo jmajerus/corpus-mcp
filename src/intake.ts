@@ -564,10 +564,15 @@ async function resolveIntakeFile(root: string, rel: string): Promise<string> {
   return real;
 }
 
-export interface StageIntakeOptions { maxFiles?: number; maxBytes?: number }
+export interface StageIntakeOptions {
+  maxFiles?: number;
+  maxBytes?: number;
+  /** Only these files of the intake list, instead of the next ready ones. */
+  paths?: string[];
+}
 
 /**
- * Copy the next ready files into upload staging, stopping at the staging quota. Does not modify the NAS copy.
+ * Copy the next ready files, or the ones chosen, into upload staging, stopping at the staging quota. Does not modify the NAS copy.
  * The files are read and copied in a worker thread, one at a time, so the server keeps answering; a scan, a
  * skip, a second batch or clearing staging is refused until this one ends. Removing or applying a staged file
  * isn't, so what is staged is read again after each file. A file that can't be read ends the batch (`stopped`
@@ -593,8 +598,12 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
   // One preview holds 250 MB. Leave the rest of the 500 MB staging room for the next batch.
   const storageRoom = () => maxBytes - state.bytes;
   const previewRoom = () => MAX_BATCH_BYTES - state.bytes;
-  const rows = c.data.prepare("SELECT * FROM intake_files WHERE status = 'candidate' ORDER BY path").all() as IntakeDbRow[];
-  if (!rows.length) return { staged: 0, linked: 0, remaining: 0 };
+  const chosen = limits.paths && new Set(limits.paths.map(safeRelative));
+  const ready = () => (c.data.prepare("SELECT * FROM intake_files WHERE status = 'candidate' ORDER BY path").all() as IntakeDbRow[])
+    .filter(row => !chosen || chosen.has(row.path));
+  const rows = ready();
+  if (chosen && !rows.length) throw new ToolError("None of the chosen files are ready to stage any more. Reload the list and choose again.");
+  if (!rows.length) return { staged: 0, linked: 0, remaining: 0, problems: 0 };
   const mark = c.data.prepare("UPDATE intake_files SET status = 'staged', staged_id = ?, seen_at = ? WHERE path = ?");
   const note = c.data.prepare("UPDATE intake_files SET status = 'problem', problem = ?, seen_at = ? WHERE path = ?");
   const now = () => new Date().toISOString();
@@ -659,12 +668,20 @@ async function stageBatch(c: Corpus, config: Config, actor: string | undefined, 
   }
   if (stopped && !staged && !linked) throw new ToolError(stopped);
   const remaining = c.data.prepare("SELECT COUNT(*) FROM intake_files WHERE status = 'candidate'").pluck().get() as number;
-  if (!staged && !linked && rows.length) {
+  const waiting = ready().length;
+  if (!staged && !linked && waiting) {
     throw new ToolError(previewRoom() < storageRoom()
-      ? "None of the ready files fit in this preview. Preview and apply the files already staged (250 MB at a time), then stage the next batch."
-      : "None of the ready files fit in the remaining staging room. Apply or clear staged files on the Upload page first.");
+      ? `None of the ${chosen ? "chosen" : "ready"} files fit in this preview. Preview and apply the files already staged (250 MB at a time), then stage more.`
+      : `None of the ${chosen ? "chosen" : "ready"} files fit in the remaining staging room. Apply or clear staged files on the Upload page first.`);
   }
-  return { staged, linked, remaining, ...(stopped ? { stopped } : {}) };
+  return {
+    staged, linked, remaining,
+    // Found damaged, changed or gone.
+    problems: rows.length - staged - linked - waiting,
+    // Of the chosen files: those there was no room for (or after the one that stopped it), and those not on the ready list.
+    ...(chosen ? { chosen: { waiting, not_ready: chosen.size - rows.length } } : {}),
+    ...(stopped ? { stopped } : {}),
+  };
 }
 
 /** Remember that these files should stay on the NAS. Does not delete them. */

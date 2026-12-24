@@ -1405,7 +1405,7 @@ The scan (`src/intake.ts`) already hashes each file once and skips unchanged one
 But it reads only a PDF's first kilobyte, and what it reads from an EPUB or Kindle
 file is read again at staging.
 
-**What.** Read each candidate once, in the background after a scan, and let staging
+**What.** Read each candidate once, in the background when asked, and let staging
 attach the results. It runs in a worker thread in corpus-mcp's own container, not on
 a separate server: that would need its own NAS mount and deployment, and a second
 copy of the reading and matching rules.
@@ -1424,7 +1424,12 @@ copy of the reading and matching rules.
 3. **Findings.** Title, names, printed ISBNs and year from the sample, stamped with
    `UPLOAD_METADATA_SCAN`; then the catalogue lookup, through the same collector and
    cache as staging, at its throttled rate; then the cover.
-4. **Intake page.** Shows what was found and what needs attention before staging: no
+4. **Check files.** A button on the Intake page, separate from the scan, which only lists what is there. It runs
+   steps 2 and 3 on the ticked rows, or on everything ready when none are ticked, as a background job with the
+   same progress bar and a way to stop it. It is optional: a small import can be staged straight away and gets its
+   checks on the Upload page. Staging ticked rows (built 2026-12-23) lets a person stage the ones that checked well.
+5. **Row status.** Each row says not checked, checking, checked, or needs attention, and why, with filters for
+   these. It shows what was found and what needs attention before staging: no
    author, no ISBN, or names the catalogue disagrees with.
 
 **What is not saved.** Matches against the library and against other staged files.
@@ -1445,9 +1450,10 @@ asks for jobs over HTTP. Preprocessing doesn't need that, since the NAS link and
 catalogues' rate limits hold it back more than CPU does. OCR, embeddings (*Search by
 meaning*) and re-extracting the whole library might.
 
-**Open questions.** Where samples live (their own database keeps `data.db`, and its
-nightly backup, small, since they can be rebuilt), and whether the worker starts
-after every scan or on demand.
+**Decided 2026-12-23.** The pass starts on demand, with **Check files**, not after every scan.
+
+**Open question.** Where samples live: their own database keeps `data.db`, and its nightly backup, small, since
+they can be rebuilt.
 
 ## Known issues
 
