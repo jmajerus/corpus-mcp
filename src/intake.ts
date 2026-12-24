@@ -518,7 +518,9 @@ function presentRows(c: Corpus, rows: CheckedDbRow[]): IntakeFile[] {
     let authors: string[] = [];
     try { authors = row.authors ? JSON.parse(row.authors) as string[] : []; } catch { authors = []; }
     const check = check_result ? { ...JSON.parse(check_result) as CheckResult, checked_at: checked_at! } : null;
-    return { ...row, authors, check, looks_like: check && similar && row.status === "candidate" ? similar(row.title, authors, check.isbn) : [] };
+    const title = check?.title ?? row.title;
+    if (check?.title) authors = check.authors;
+    return { ...row, title, authors, check, looks_like: check && similar && row.status === "candidate" ? similar(title, authors, check.isbn) : [] };
   });
 }
 
@@ -550,13 +552,6 @@ function libraryLookup(c: Corpus): LibraryLookup {
   return lookup;
 }
 
-/** The state of these files now, for a page that shows them while they are being checked. */
-export function intakeRows(c: Corpus, paths: string[]) {
-  const get = c.data.prepare(`${CHECKED_ROWS} WHERE f.path = @path`);
-  const rows = paths.map(rel => get.get({ version: CHECK_VERSION, path: safeRelative(rel) }) as CheckedDbRow | undefined).filter(row => !!row);
-  return { items: presentRows(c, rows), checks: checkCounts(c.data), counts: statusCounts(c.data) };
-}
-
 /** What the Intake page follows while anything runs. */
 export function intakeActivity(c: Corpus) {
   const check = c.intakeCheck;
@@ -566,40 +561,39 @@ export function intakeActivity(c: Corpus) {
 /** Filters of the ready list by what Check files found. */
 const CHECK_FILTERS: Record<string, string> = { unchecked: "k.sha256 IS NULL", attention: "k.attention = 1", ok: "k.attention = 0" };
 
-export function listIntake(c: Corpus, config: Config, query: { status?: string; check?: string; q?: string; limit?: number; offset?: number } = {}) {
-  const availability = intakeAvailability(config);
-  let reset = false;
-  if (availability.enabled && !availability.error) {
-    reset = adoptIntakeRoot(c, config).reset;
-    if (!reset) reconcileStaged(c, config);
-  }
-  const counts = statusCounts(c.data);
+export interface IntakeQuery { status?: string; check?: string; q?: string; limit?: number; offset?: number }
+
+/** One list of the ledger, from data.db alone, so the page can ask for it often while files are being checked. */
+export function intakeFiles(c: Corpus, query: IntakeQuery = {}) {
   const status = query.status && (INTAKE_STATUSES as readonly string[]).includes(query.status) ? query.status : "candidate";
   const where = ["f.status = @status"];
   const params: Record<string, unknown> = { status, version: CHECK_VERSION };
   const check = status === "candidate" && query.check && Object.hasOwn(CHECK_FILTERS, query.check) ? query.check : null;
   if (check) where.push(CHECK_FILTERS[check]);
   if (query.q?.trim()) {
-    where.push("(lower(f.path) LIKE @q OR lower(COALESCE(f.title, '')) LIKE @q)");
+    where.push("(lower(f.path) LIKE @q OR lower(COALESCE(json_extract(k.result, '$.title'), f.title, '')) LIKE @q)");
     params.q = `%${query.q.trim().toLowerCase()}%`;
   }
   const filtered = `WHERE ${where.join(" AND ")}`;
   const total = c.data.prepare(`SELECT COUNT(*) FROM intake_files f ${CHECK_JOIN} ${filtered}`).pluck().get(params) as number;
-  const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
+  const limit = Math.min(Math.max(query.limit ?? 50, 1), 5000);
   const offset = Math.max(query.offset ?? 0, 0);
   const items = presentRows(c, c.data.prepare(`${CHECKED_ROWS} ${filtered} ORDER BY f.path LIMIT @limit OFFSET @offset`)
     .all({ ...params, limit, offset }) as CheckedDbRow[]);
+  return { counts: statusCounts(c.data), checks: checkCounts(c.data), total, status, check_filter: check, limit, offset, items };
+}
+
+export function listIntake(c: Corpus, config: Config, query: IntakeQuery = {}) {
+  const availability = intakeAvailability(config);
+  let reset = false;
+  if (availability.enabled && !availability.error) {
+    reset = adoptIntakeRoot(c, config).reset;
+    if (!reset) reconcileStaged(c, config);
+  }
   const staging = stagedUploadState(config);
   return {
     ...availability,
-    counts,
-    total,
-    status,
-    check_filter: check,
-    checks: checkCounts(c.data),
-    limit,
-    offset,
-    items,
+    ...intakeFiles(c, query),
     reset,
     ...intakeActivity(c),
     staging: { files: staging.files, bytes: staging.bytes, max_files: MAX_STAGED_FILES, max_bytes: MAX_STAGED_TOTAL_BYTES },

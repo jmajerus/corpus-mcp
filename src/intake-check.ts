@@ -29,7 +29,7 @@ export function startIntakeCheck(c: Corpus, config: Config, paths?: string[]): {
   const ready = (c.data.prepare("SELECT path, size, mtime_ms, sha256 FROM intake_files WHERE status = 'candidate' AND sha256 IS NOT NULL ORDER BY path").all() as Row[])
     .filter(row => !chosen || chosen.has(row.path));
   if (!ready.length) throw new ToolError(chosen ? "None of the chosen files are ready to check any more. Reload the list and choose again." : "There are no files ready to check.");
-  const rows = chosen ? ready : ready.filter(row => !isChecked(c.data, row.sha256));
+  const rows = chosen ? ready : ready.filter(row => !isChecked(c.data, row.sha256, path.posix.basename(row.path)));
   if (!rows.length) throw new ToolError("Every ready file has been checked. Tick files to check them again.");
   const check: IntakeCheck = { progress: { kind: "check", phase: "checking", done: 0, total: rows.length }, stopping: false, summary: null, finished: Promise.resolve() };
   c.intakeCheck = check;
@@ -76,7 +76,7 @@ async function run(c: Corpus, config: Config, root: string, rows: Row[], check: 
 }
 
 async function checkFile(c: Corpus, config: Config, root: string, row: Row): Promise<"checked" | "attention" | "problems"> {
-  const { cleanName: filename, ext } = parseUploadExtension(path.posix.basename(row.path));
+  const filename = path.posix.basename(row.path), { cleanName, ext } = parseUploadExtension(filename);
   const problem = (text: string) => {
     c.data.prepare("UPDATE intake_files SET status = 'problem', problem = ?, seen_at = ? WHERE path = ? AND sha256 = ? AND status = 'candidate'")
       .run(text, new Date().toISOString(), row.path, row.sha256);
@@ -87,11 +87,11 @@ async function checkFile(c: Corpus, config: Config, root: string, row: Row): Pro
     let real: string | null = null;
     try {
       real = await resolveIntakeFile(root, row.path);
-      read = (await readUpload({ source: real, filename, ext, sha256: row.sha256 })).read;
+      read = (await readUpload({ source: real, filename: cleanName, ext, sha256: row.sha256 })).read;
     } catch (error) {
       if (error instanceof ToolError) return problem(error.message);
       if (error instanceof PdfTimeout) {
-        saveCheck(c.data, row.sha256, filename, null, { year: null, isbn: null, reasons: ["Reading it took too long; the file may be damaged."] }, false);
+        saveCheck(c.data, row.sha256, filename, null, { title: null, authors: [], year: null, isbn: null, reasons: ["Reading it took too long; the file may be damaged."] }, false);
         return "attention";
       }
       const source = real;
@@ -105,9 +105,7 @@ async function checkFile(c: Corpus, config: Config, root: string, row: Row): Pro
   }
   // The scan reads only the start of a PDF, so damage or DRM may first show here.
   if (read.sniff.problem) return problem(read.sniff.problem);
-  const { title, authors, failed, ...result } = await checkMetadata(c, config, read);
+  const { failed, ...result } = await checkMetadata(c, config, read);
   saveCheck(c.data, row.sha256, filename, read, result, failed);
-  c.data.prepare("UPDATE intake_files SET title = ?, authors = ? WHERE path = ? AND sha256 = ? AND status = 'candidate'")
-    .run(title.slice(0, 1000), JSON.stringify(authors), row.path, row.sha256);
   return result.reasons.length ? "attention" : "checked";
 }

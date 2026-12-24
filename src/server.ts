@@ -13,7 +13,7 @@ import { type About, type Deployed, aboutSource } from "./about.js";
 import { duplicateGroups, dismissDuplicate, type DuplicateGroupSelection } from "./duplicates.js";
 import { DUPLICATES_HTML } from "./web/duplicates.js";
 import { startIntakeCheck, stopIntakeCheck } from "./intake-check.js";
-import { clearStaging, intakeActivity, intakeRows, listIntake, skipIntakeFiles, skipIntakeStaging, stageIntakeBatch, unskipIntakeFiles } from "./intake.js";
+import { clearStaging, intakeActivity, intakeFiles, listIntake, skipIntakeFiles, skipIntakeStaging, stageIntakeBatch, unskipIntakeFiles } from "./intake.js";
 import { OpenBooks } from "./open-books.js";
 import { cachedCoverFile } from "./library-covers.js";
 import { MAX_UPLOAD_BYTES, stagedCoverFile, listStagedUploads, removeStagedUpload, stageUploadAsync, updateStagedUpload, type UploadSelection } from "./upload.js";
@@ -606,21 +606,16 @@ async function serveWeb(web: Web, req: http.IncomingMessage, res: http.ServerRes
       sendJson(res, 200, healthView(c, config.shelvesLibrary));
     }
     else if (req.method === "GET" && path === "/api/intake/progress") sendJson(res, 200, intakeActivity(c));
-    else if (req.method === "GET" && path === "/api/intake") {
+    else if (req.method === "GET" && (path === "/api/intake" || path === "/api/intake/files")) {
       const p = url.searchParams;
-      sendJson(res, 200, listIntake(c, config, {
+      const query = {
         status: p.get("status") ?? undefined,
         check: p.get("check") ?? undefined,
         q: p.get("q") ?? undefined,
         limit: p.has("limit") ? Number(p.get("limit")) : undefined,
         offset: p.has("offset") ? Number(p.get("offset")) : undefined,
-      }));
-    }
-    else if (req.method === "POST" && path === "/api/intake/rows") {
-      // Reads only: POST because the paths can be too long for a URL.
-      const paths = await intakePaths(req, "Name the files to show.");
-      if (!paths) throw new ToolError("Name the files to show.");
-      sendJson(res, 200, intakeRows(c, paths));
+      };
+      sendJson(res, 200, path === "/api/intake/files" ? intakeFiles(c, query) : listIntake(c, config, query));
     }
     else if (req.method === "POST" && path === "/api/health/repair") {
       // A preview of the repairs ticked on the Library health page; worked out again from the latest report.

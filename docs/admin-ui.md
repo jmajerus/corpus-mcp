@@ -568,7 +568,8 @@ needing attention, or checked. A file found damaged or with DRM moves to **Damag
 
 A check runs in the background, and any tab shows its progress. It waits
 while a scan, a batch or an upload runs. **Stop checking** ends it after the current file. Findings are kept by the
-file's contents, so stopping, rescanning or moving a file doesn't lose them, and staging a checked file uses them.
+file's contents and name, so stopping, rescanning or moving a file doesn't lose them (a renamed one is checked
+again), and staging a checked file uses them.
 Covers and comparison with the library's copies are still worked out on the Upload page. A small import can skip
 the check: files staged unchecked are read then, as before.
 

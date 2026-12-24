@@ -35,7 +35,7 @@ export const INTAKE_HTML = page({
 <div class="scroll"><table><thead><tr><th><input type="checkbox" id="all" aria-label="Select all files shown"></th><th>File</th><th>Title</th><th class="num">Size</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
 <button type="button" class="more" id="more" hidden>Load more</button>`,
   script: `
-let statusFilter = "candidate", checkFilter = "", checks = {}, check = null, drawn = [], items = [], total = 0, canWrite = false, enabled = false, counts = {}, picked = new Set(), listState = "loading", request = 0, busy = false, staging = false, progressTimer = null;
+let statusFilter = "candidate", checkFilter = "", checks = {}, check = null, drawn = [], items = [], total = 0, canWrite = false, enabled = false, counts = {}, picked = new Set(), listState = "loading", request = 0, refresh = 0, busy = false, staging = false, progressTimer = null;
 const STATUS_LABELS = {
   candidate: "Ready to review", present: "Already in the library", staged: "Staged for upload",
   applied: "Added", skipped: "Left on the NAS", problem: "Damaged or DRM", too_large: "Too large",
@@ -46,15 +46,15 @@ const ORDER = ["candidate", "present", "staged", "applied", "skipped", "problem"
 const dismissible = (row) => row.status === "candidate" || row.status === "problem" || row.status === "too_large";
 const selectable = (row) => dismissible(row) || row.status === "skipped";
 
-function query() {
+function query(offset, limit) {
   const params = new URLSearchParams();
   params.set("status", statusFilter);
   if (statusFilter === "candidate" && checkFilter) params.set("check", checkFilter);
-  params.set("limit", "50");
-  params.set("offset", String(items.length));
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
   const q = document.getElementById("q").value.trim();
   if (q) params.set("q", q);
-  return "/api/intake?" + params.toString();
+  return params.toString();
 }
 
 function renderFilters() {
@@ -134,29 +134,31 @@ function showCheck(next) {
   if (was && !p) document.getElementById("notice").textContent = (check && check.summary) || "";
   if (JSON.stringify([was && was.done, was && was.file]) !== JSON.stringify([p && p.done, p && p.file])) refreshRows();
 }
+/** Asks again for the files shown: one just checked may have left this list, or joined it. */
 async function refreshRows() {
-  if (listState !== "ready" || !items.length) return;
-  const mine = request;
+  if (listState !== "ready") return;
+  const mine = request, latest = ++refresh;
   let data;
-  try { data = await post("/api/intake/rows", { paths: items.map((row) => row.path) }); } catch { return; }
-  if (mine !== request) return;
-  const now = new Map(data.items.map((row) => [row.path, row])), rows = document.getElementById("rows").children;
+  try { data = await api("/api/intake/files?" + query(0, Math.max(items.length, 50))); } catch { return; }
+  if (mine !== request || latest !== refresh) return;
   checks = data.checks;
   counts = data.counts;
-  items = items.map((row) => {
-    const fresh = now.get(row.path) || row;
-    // Found damaged, or staged elsewhere: it can't be staged with the others any more.
-    if (fresh.status !== row.status) picked.delete(row.path);
-    return fresh;
-  });
+  total = data.total;
+  const same = items.length === data.items.length && items.every((row, i) => row.path === data.items[i].path);
+  items = data.items;
+  // A tick goes with its row: a file no longer shown isn't staged unseen.
+  const shown = new Set(items.map((row) => row.path));
+  picked = new Set([...picked].filter((path) => shown.has(path)));
+  renderFilters();
+  if (!same || !items.length) { renderRows(); return; }
   // Only rows that differ are redrawn, so a tick box in use keeps its place.
+  const rows = document.getElementById("rows").children;
   items.forEach((row, i) => {
     const html = rowHtml(row);
     if (drawn[i] === html) return;
     drawn[i] = html;
     rows[i].outerHTML = html;
   });
-  renderFilters();
   renderStart();
 }
 
@@ -185,7 +187,7 @@ async function load(reset) {
   if (reset) { items = []; picked.clear(); listState = "loading"; renderRows(); }
   const mine = ++request;
   let data;
-  try { data = await api(query()); } catch (e) {
+  try { data = await api("/api/intake?" + query(items.length, 50)); } catch (e) {
     if (mine !== request) return;
     if (listState === "loading") { listState = "failed"; renderRows(); }
     toast(e.message);

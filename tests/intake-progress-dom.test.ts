@@ -166,7 +166,11 @@ it("checks the ticked files, shows findings as they come, keeps the ticks, and s
   let rows = [row(1), row(2), row(3)], check: any = null;
   const posts: [string, any][] = [];
   const page = mount(INTAKE_HTML, "/admin/intake", (url, method, body) => {
-    if (url === "/api/intake/rows") return { items: rows, checks: { unchecked: 1, attention: 1, ok: 0 }, counts: { candidate: 2, problem: 1 } };
+    if (url.startsWith("/api/intake/files?")) {
+      const p = new URL(url, "http://corpus.test").searchParams;
+      const items = rows.filter((r: any) => r.status === p.get("status") && (p.get("check") !== "unchecked" || !r.check));
+      return { items, total: items.length, checks: { unchecked: 1, attention: 1, ok: 0 }, counts: { candidate: 2, problem: 1 } };
+    }
     if (method === "POST") { posts.push([url, body]); return { files: 2 }; }
     if (url === "/api/intake/progress") return { progress: null, check };
     if (url.startsWith("/api/intake?")) return { ...list(null), total: 3, items: rows };
@@ -192,9 +196,39 @@ it("checks the ticked files, shows findings as they come, keeps the ticks, and s
     check = { progress: null, stopping: true, summary: "Checked 1 file." };
     await until(() => page.el("check").textContent === "Check 1 selected");
     expect(page.el("notice").textContent).toBe("Checked 1 file.");
-    // The damaged one is unticked, so the rest can be staged.
+    // The damaged one has left this list, and its tick with it, so the rest can be staged.
+    expect(text()).not.toContain("Book 2.pdf");
     expect([page.el("stage").disabled, page.el("stage").textContent]).toEqual([false, "Stage 1 selected (1.0 KB)"]);
     expect(posts).toEqual([["/api/intake/check", { paths: ["Book 1.pdf", "Book 2.pdf"] }], ["/api/intake/check/stop", {}]]);
+    expect(page.errors).toEqual([]);
+  } finally { page.close(); }
+});
+
+it("drops a file from the Not checked list once it is checked, and loads more from the right place", async () => {
+  const row = (n: number, checked = false) => ({ path: `${String(n).padStart(3, "0")}.pdf`, status: "candidate", size: 1, title: "", authors: [], problem: null, book_id: null, looks_like: [], check: checked ? { isbn: null, year: null, reasons: [] } : null });
+  let checked = 0, check: any = { progress: { kind: "check", phase: "checking", done: 0, total: 120 }, stopping: false, summary: null };
+  const page = mount(INTAKE_HTML, "/admin/intake", url => {
+    if (url === "/api/intake/progress") return { progress: null, check };
+    if (!url.startsWith("/api/intake")) return;
+    const p = new URL(url, "http://corpus.test").searchParams, from = Number(p.get("offset"));
+    const all = Array.from({ length: 120 }, (_, i) => row(i, i < checked)).filter(r => p.get("check") !== "unchecked" || !r.check);
+    return { ...list(null), check, checks: { unchecked: 120 - checked, attention: 0, ok: checked }, counts: { candidate: 120 }, total: all.length, items: all.slice(from, from + Number(p.get("limit"))) };
+  });
+  const paths = () => [...page.doc.querySelectorAll("#rows .path")].map(cell => cell.textContent);
+  try {
+    await until(() => paths().length === 50);
+    (page.doc.querySelector('[data-check="unchecked"]') as HTMLButtonElement).click();
+    await until(() => paths().length === 50 && !page.el("stage").disabled);
+    for (const i of [1, 30]) (page.doc.querySelectorAll("#rows input")[i] as HTMLInputElement).click();
+    checked = 10;
+    check = { ...check, progress: { ...check.progress, done: 10 } };
+    await until(() => paths()[0] === "010.pdf");
+    // The tick on a file still shown stays; the other's went with it.
+    expect(page.el("stage").textContent).toMatch(/^Stage 1 selected/);
+    expect([...page.doc.querySelectorAll("#rows tr")].filter(tr => tr.querySelector("input")!.checked).map(tr => tr.querySelector(".path")!.textContent)).toEqual(["030.pdf"]);
+    page.el("more").click();
+    await until(() => paths().length === 100);
+    expect([new Set(paths()).size, paths().at(-1)]).toEqual([100, "109.pdf"]);
     expect(page.errors).toEqual([]);
   } finally { page.close(); }
 });

@@ -184,14 +184,15 @@ CREATE TABLE IF NOT EXISTS intake_files (
 CREATE INDEX IF NOT EXISTS intake_files_status ON intake_files(status, path);
 -- What checking an intake file before staging found (src/intake-findings.ts). Can be rebuilt by checking again.
 CREATE TABLE IF NOT EXISTS intake_checks (
-  sha256 TEXT PRIMARY KEY,
+  sha256 TEXT NOT NULL,
   version TEXT NOT NULL,             -- of the reader and the catalogue collector
-  filename TEXT NOT NULL,            -- the name it was read under
+  filename TEXT NOT NULL,            -- the name it was read under, which its title may come from
   read TEXT,                         -- JSON: what the file says of itself, which staging reuses
-  result TEXT NOT NULL,              -- JSON: year, isbn, and reasons to look at it
+  result TEXT NOT NULL,              -- JSON: title, authors, year, isbn, and reasons to look at it
   attention INTEGER NOT NULL,
   failed INTEGER NOT NULL,           -- a lookup failed; worth another try
-  checked_at TEXT NOT NULL
+  checked_at TEXT NOT NULL,
+  PRIMARY KEY (sha256, filename)
 );
 -- SHA-256 of each Calibre format file, keyed by path|size|mtime, so a later intake scan does not read it again.
 CREATE TABLE IF NOT EXISTS intake_format_hashes (

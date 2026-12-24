@@ -270,12 +270,12 @@ it("gives a running scan's progress with its job, and to anyone asking the serve
     };
     expect(await send("check", {})).toEqual([400, { error: "There are no files ready to check." }]);
     expect(await send("check/stop", {})).toEqual([200, { stopping: false }]);
-    expect(await send("rows", { paths: ["Broken.epub"] })).toEqual([200, expect.objectContaining({ items: [expect.objectContaining({ status: "problem", check: null })] })]);
+    expect(await (await fetch(`http://127.0.0.1:${port}/api/intake/files?status=problem`)).json()).toMatchObject({ total: 1, items: [{ path: "Broken.epub", check: null }] });
     // Only an object without paths means "the next batch".
-    for (const [action, bodies] of [["check", [{ paths: [] }, null]], ["rows", [{}, { paths: [] }]], ["stage", [{ paths: [] }, { paths: [1] }, { paths: "A.pdf" }, [], ["A.pdf"], null, 5]], ["skip", [{}, null, []]], ["unskip", [{}, null, []]]] as const) {
+    for (const [action, bodies] of [["check", [{ paths: [] }, null]], ["stage", [{ paths: [] }, { paths: [1] }, { paths: "A.pdf" }, [], ["A.pdf"], null, 5]], ["skip", [{}, null, []]], ["unskip", [{}, null, []]]] as const) {
       for (const body of bodies) {
         const res = await fetch(`http://127.0.0.1:${port}/api/intake/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-        expect([action, body, res.status, (await res.json()).error]).toEqual([action, body, 400, expect.stringMatching(/^(Choose|Name the) files to /)]);
+        expect([action, body, res.status, (await res.json()).error]).toEqual([action, body, 400, expect.stringMatching(/^Choose files to /)]);
       }
     }
   } finally {

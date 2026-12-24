@@ -1422,8 +1422,8 @@ copy of the reading and matching rules.
    cache as staging. It is optional: a small import can be staged straight away and gets its checks on the Upload
    page. It is not a numbered job, since those run one at a time and a long check would hold up a refresh; it
    waits while a scan, a batch or an apply runs.
-3. **Findings.** Built. `intake_checks` in `data.db`, keyed by SHA-256, so a moved file keeps them (a renamed one is
-   read again, since its title may come from its name). They hold what the reader returned, not page text, so they
+3. **Findings.** Built. `intake_checks` in `data.db`, keyed by SHA-256 and file name, so a moved file keeps them (a renamed one is
+   checked again, since its title may come from its name). They hold what the reader returned, not page text, so they
    are small. They are stamped with `UPLOAD_METADATA_SCAN` and the catalogue collector's version. Staging a checked
    file reuses them and only copies the file.
 4. **Row status.** Built. Not checked, checking, checked, or needs attention and why, with filters for these.

@@ -5,7 +5,7 @@ import type { Config } from "../src/config.js";
 import { openDataStore } from "../src/data.js";
 import { openDatabase } from "../src/db.js";
 import { scanLibraries } from "../src/indexer.js";
-import { intakeActivity, intakeRows, listIntake, scanIntake, stageIntakeBatch } from "../src/intake.js";
+import { INTAKE_STATUSES, intakeActivity, intakeFiles, listIntake, scanIntake, stageIntakeBatch } from "../src/intake.js";
 import { PdfTimeout, stopPdfWorkers, usePdfWorkers } from "../src/pdf-runner.js";
 import { startIntakeCheck, stopIntakeCheck } from "../src/intake-check.js";
 import { knownRead, pruneChecks } from "../src/intake-findings.js";
@@ -65,7 +65,7 @@ afterEach(() => {
 const write = (name: string, data: Buffer | string) => { fs.mkdirSync(path.dirname(path.join(intake, name)), { recursive: true }); fs.writeFileSync(path.join(intake, name), data); };
 const epub = (title: string) => makeEpub(title, [{ title: "One", paragraphs: [`The words of ${title}.`] }]);
 const check = async (paths?: string[]) => { const out = startIntakeCheck(c, config, paths); await c.intakeCheck.finished; return out; };
-const rowOf = (name: string) => intakeRows(c, [name]).items[0];
+const rowOf = (name: string) => INTAKE_STATUSES.flatMap(status => intakeFiles(c, { status }).items).find(row => row.path === name)!;
 
 it("checks the ready files, saying what needs attention, and stages without reading them again", async () => {
   write("A.epub", epub("The First Book"));
@@ -95,12 +95,23 @@ it("keeps findings through a rescan and a move, but not for changed bytes or an 
   await scanIntake(c, config);
   await check();
   const { sha256 } = rowOf("A.epub");
+  c.data.prepare("UPDATE intake_checks SET result = json_set(result, '$.title', 'Found by the check')").run();
   fs.mkdirSync(path.join(intake, "Sorted"));
-  fs.renameSync(path.join(intake, "A.epub"), path.join(intake, "Sorted", "Renamed.epub"));
+  fs.renameSync(path.join(intake, "A.epub"), path.join(intake, "Sorted", "A.epub"));
   await scanIntake(c, config);
-  expect(rowOf("Sorted/Renamed.epub").check).not.toBeNull();
-  // Its title may be guessed from its name, so it is read again under the new one.
+  expect(rowOf("Sorted/A.epub")).toMatchObject({ title: "Found by the check", check: { reasons: expect.any(Array) } });
+  expect(intakeFiles(c, { q: "found by" }).total).toBe(1);
+  expect(() => startIntakeCheck(c, config)).toThrow(/Every ready file/);
+  // Its title may be guessed from its name, so a renamed file is checked again. So is a copy under another name.
+  fs.renameSync(path.join(intake, "Sorted", "A.epub"), path.join(intake, "Sorted", "Renamed.epub"));
+  write("Sorted/BA.epub", epub("The First Book"));
+  await scanIntake(c, config);
   expect(knownRead(c.data, sha256!, "Renamed.epub")).toBeUndefined();
+  expect(listIntake(c, config).checks).toEqual({ unchecked: 2, attention: 0, ok: 0 });
+  expect(await check()).toEqual({ files: 2 });
+  expect(() => startIntakeCheck(c, config)).toThrow(/Every ready file/);
+  fs.rmSync(path.join(intake, "Sorted", "BA.epub"));
+  await scanIntake(c, config);
   c.data.prepare("UPDATE intake_checks SET version = 'old'").run();
   expect(rowOf("Sorted/Renamed.epub").check).toBeNull();
   expect(await check()).toEqual({ files: 1 });
@@ -156,7 +167,7 @@ it("names a library book with the same ISBN, or title and authors", async () => 
   await scanIntake(c, config);
   await check();
   expect(rowOf("A.epub").looks_like).toEqual([]);
-  c.data.prepare("UPDATE intake_files SET authors = ?").run(JSON.stringify(["Lovelace, Ada"]));
+  c.data.prepare("UPDATE intake_checks SET result = json_set(result, '$.authors', json(?))").run(JSON.stringify(["Lovelace, Ada"]));
   expect(rowOf("A.epub").looks_like).toEqual([{ id: "main:1", title: "The Same Book" }]);
 });
 
