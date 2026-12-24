@@ -350,7 +350,8 @@ function recordIdentifier(identifiers: Record<string, string>, scheme: string, r
  * adverts (ownPrintedIsbns); 2, 20 front pages of a PDF and names under the title (scanTitlePage); 3, the
  * printed title for one from a file name, and "About the author" names only where a paragraph starts; 4,
  * an EPUB's editors (creators and contributors with the role "edt"); 5, no author from a journal named
- * after a © in a reference list, and authors_guessed.
+ * after a © in a reference list, and authors_guessed. Bump it for a change to sniffUpload too: files checked
+ * on the Intake page keep both (src/intake-findings.ts).
  */
 export const UPLOAD_METADATA_SCAN = 5;
 
@@ -535,6 +536,8 @@ export interface ReadUploadTask {
   filename: string;
   ext: UploadExtension;
   copyTo?: string;
+  /** What reading this very file gave before (it needs `sha256` too), so it is only copied. */
+  known?: UploadFileRead;
   /** The SHA-256 the file must have. One that differs is neither copied nor read: `read` is null. */
   sha256?: string;
 }
@@ -561,5 +564,5 @@ export function readUploadFile(task: ReadUploadTask): ReadUploadResult {
   const sha256 = createHash("sha256").update(data).digest("hex");
   if (task.sha256 && sha256 !== task.sha256) return { sha256, size: data.length, read: null };
   if (task.copyTo) fs.writeFileSync(task.copyTo, data, { mode: 0o600 });
-  return { sha256, size: data.length, read: readUploadData(data, task.ext, task.filename) };
+  return { sha256, size: data.length, read: (task.sha256 && task.known) || readUploadData(data, task.ext, task.filename) };
 }
