@@ -165,6 +165,24 @@ export function readerClient(cfg: ClientConfig, publicLabel: typeof PublicLabel)
     return out;
   }
 
+  /** A selection's words and the page they start on: the pages' text only, joined as passage() joins it, without the headings between. */
+  function selected(range: Range): { text: string; page: number } | null {
+    let text = "", page = 0;
+    for (const p of data.pages) {
+      const el = pageEl(p.page);
+      if (!el || !range.intersectsNode(el)) continue;
+      const part = document.createRange();
+      part.selectNodeContents(el);
+      if (range.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
+      if (range.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
+      const words = part.toString();
+      if (!page && !words.trim()) continue;
+      text += (page ? p.separator_before ?? "\n" : "") + words;
+      page ||= p.page;
+    }
+    return page ? { text: text.trim(), page } : null;
+  }
+
   /** Where a quote may start or end: at a word, with or without the punctuation around it. */
   function wordStops(): Record<End, Pos[]> {
     const out: Record<End, Pos[]> = { start: [], end: [] };
@@ -432,13 +450,14 @@ export function readerClient(cfg: ClientConfig, publicLabel: typeof PublicLabel)
     document.addEventListener("selectionchange", () => {
       if (adjusting) return;
       const sel = window.getSelection();
-      const text = String(sel || "").trim();
       const el = (n: Node | null | undefined) => (n ? (n.nodeType === 1 ? n as Element : n.parentElement) : null);
       const a = el(sel?.anchorNode)?.closest(".rd-pg") as HTMLElement | null, b = el(sel?.focusNode)?.closest(".rd-pg") as HTMLElement | null;
-      if (!sel || !text || !a || !b) return;
+      if (!sel || !sel.rangeCount || !a || !b) return;
+      const chosen = selected(sel.getRangeAt(0));
+      if (!chosen) return;
+      const { text, page } = chosen;
       // One request id per selection, so saving it twice (a retry, a double press) saves one quote; the same words
       // selected somewhere else, or again once the bar has closed, are a new selection with a new id.
-      const page = Math.min(Number(a.dataset.page), Number(b.dataset.page));
       const where = page + ":" + Math.min(sel.anchorOffset, sel.focusOffset) + ":" + text;
       // The same selection again (browsers repeat the event) leaves the bar as it is, with any message from a save.
       if (selection && selection.where === where) return;

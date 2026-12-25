@@ -14,7 +14,7 @@ expects from two URLs the host serves.
 From a GitHub release (npm can't install a git subdirectory):
 
 ```bash
-npm install https://github.com/jmajerus/corpus-mcp/releases/download/reader-v1.2.0/jmajerus-reader-1.2.0.tgz
+npm install https://github.com/jmajerus/corpus-mcp/releases/download/reader-v1.2.1/jmajerus-reader-1.2.1.tgz
 ```
 
 ## Use
@@ -55,7 +55,8 @@ offsets must refer to the same text the page shows.
 
 Without `saveUrl` the Reader is read-only and has no save bar. With it, selecting text opens a bar with a
 note and tags. The page posts `{ text, page, comment, tags, request_id }`, where `request_id` is the same
-for repeated saves of one selection, so a retry saves once. The host checks the text against the document,
+for repeated saves of one selection, so a retry saves once. `text` is the pages' own words: across pages they are
+joined by `separator_before`, without the headings between (since 1.2.1). The host checks the text against the document,
 as it would for an agent, and answers `{ saved: true, quote: { id }, warnings? }`, or
 `{ saved: false, already: true, quote }`, or `{ saved: false, reason, closest?: [{ page }] }`.
 
