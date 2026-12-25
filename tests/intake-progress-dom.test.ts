@@ -182,10 +182,10 @@ it("checks the ticked files, shows findings as they come, keeps the ticks, and s
     for (const i of [0, 1]) (page.doc.querySelectorAll("#rows input")[i] as HTMLInputElement).click();
     expect(page.el("check").textContent).toBe("Check 2 selected");
     check = { progress: { kind: "check", phase: "checking", done: 1, total: 2, file: "Book 2.pdf" }, stopping: false, summary: null };
-    rows = [row(1, { check: { isbn: "9780306406157", year: 1999, reasons: ["No author <found>."] }, looks_like: [{ id: "main:4", title: "Old copy" }] }), row(2), row(3)];
+    rows = [row(1, { check: { isbn: "9780306406157", isbn_from: "Book <1>.epub", year: 1999, reasons: ["No author <found>."] }, looks_like: [{ id: "main:4", title: "Old copy" }] }), row(2), row(3)];
     page.el("check").click();
     await until(() => text().includes("No author <found>."));
-    expect(text()).toMatch(/Needs attention.*ISBN 9780306406157 · 1999.*main:4.*Checking.*Not checked/s);
+    expect(text()).toMatch(/Needs attention.*ISBN 9780306406157 \(from Book <1>\.epub\) · 1999.*main:4.*Checking.*Not checked/s);
     expect(page.el("check").textContent).toBe("Stop checking");
     expect(page.el("check-progress").textContent).toContain("Checked 1 of 2 files");
     // A check doesn't hold up staging.

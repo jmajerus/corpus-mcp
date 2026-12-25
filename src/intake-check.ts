@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Config } from "./config.js";
 import { adoptIntakeRoot, assertIntakeIdle, resolveIntakeFile, safeRelative } from "./intake.js";
-import { isChecked, knownRead, saveCheck } from "./intake-findings.js";
+import { isChecked, knownRead, saveCheck, shareIsbn } from "./intake-findings.js";
 import { PdfTimeout } from "./pdf-runner.js";
 import { timed } from "./stalls.js";
 import { type Corpus, type IntakeCheck, ToolError } from "./tools.js";
@@ -46,7 +46,7 @@ export function stopIntakeCheck(c: Corpus): { stopping: boolean } {
 
 async function run(c: Corpus, config: Config, root: string, rows: Row[], check: IntakeCheck): Promise<void> {
   const progress = check.progress!;
-  const tally = { checked: 0, attention: 0, problems: 0 };
+  const tally: Tally = { checked: [], attention: new Set(), problems: 0 };
   let ended = "";
   try {
     for (const row of rows) {
@@ -60,7 +60,7 @@ async function run(c: Corpus, config: Config, root: string, rows: Row[], check: 
       const still = c.data.prepare("SELECT 1 FROM intake_files WHERE path = ? AND sha256 = ? AND status = 'candidate'").get(row.path, row.sha256);
       if (still) {
         progress.file = row.path;
-        tally[await checkFile(c, config, root, row)]++;
+        await checkFile(c, config, root, row, tally);
         progress.file = undefined;
       }
       progress.done++;
@@ -69,18 +69,23 @@ async function run(c: Corpus, config: Config, root: string, rows: Row[], check: 
   } catch (error) {
     ended = ` Stopped at ${progress.file ?? "the next file"}: ${(error as Error).message}. If the NAS is working, leave that file on the NAS and check the rest.`;
   } finally {
-    check.summary = `Checked ${plural(tally.checked + tally.attention, "file")}: ${tally.attention} to look at` +
+    check.summary = `Checked ${plural(tally.checked.length, "file")}: ${tally.checked.filter(key => tally.attention.has(key)).length} to look at` +
       (tally.problems ? `, and ${tally.problems} could not be used; see Damaged or DRM` : "") + "." + ended;
     check.progress = null;
   }
 }
 
-async function checkFile(c: Corpus, config: Config, root: string, row: Row): Promise<"checked" | "attention" | "problems"> {
+/** Files by checkKey. One checked earlier can enter or leave `attention` when its other format is checked. */
+interface Tally { checked: string[]; attention: Set<string>; problems: number }
+const checkKey = (file: { sha256: string; filename: string }) => `${file.sha256} ${file.filename}`;
+
+async function checkFile(c: Corpus, config: Config, root: string, row: Row, tally: Tally): Promise<void> {
   const filename = path.posix.basename(row.path), { cleanName, ext } = parseUploadExtension(filename);
+  const key = checkKey({ sha256: row.sha256, filename });
   const problem = (text: string) => {
     c.data.prepare("UPDATE intake_files SET status = 'problem', problem = ?, seen_at = ? WHERE path = ? AND sha256 = ? AND status = 'candidate'")
       .run(text, new Date().toISOString(), row.path, row.sha256);
-    return "problems" as const;
+    tally.problems++;
   };
   let read = knownRead(c.data, row.sha256, filename) ?? null;
   if (!read) {
@@ -92,7 +97,9 @@ async function checkFile(c: Corpus, config: Config, root: string, row: Row): Pro
       if (error instanceof ToolError) return problem(error.message);
       if (error instanceof PdfTimeout) {
         saveCheck(c.data, row.sha256, filename, null, { title: null, authors: [], year: null, isbn: null, reasons: ["Reading it took too long; the file may be damaged."] }, false);
-        return "attention";
+        tally.checked.push(key);
+        tally.attention.add(key);
+        return;
       }
       const source = real;
       if (source && await fs.promises.stat(source).then(() => false, (e: NodeJS.ErrnoException) => e.code === "ENOENT")) {
@@ -107,5 +114,7 @@ async function checkFile(c: Corpus, config: Config, root: string, row: Row): Pro
   if (read.sniff.problem) return problem(read.sniff.problem);
   const { failed, ...result } = await checkMetadata(c, config, read);
   saveCheck(c.data, row.sha256, filename, read, result, failed);
-  return result.reasons.length ? "attention" : "checked";
+  tally.checked.push(key);
+  if (result.reasons.length) tally.attention.add(key);
+  for (const file of shareIsbn(c.data, result)) tally.attention[file.attention ? "add" : "delete"](checkKey(file));
 }

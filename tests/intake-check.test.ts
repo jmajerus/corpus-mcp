@@ -189,3 +189,38 @@ it("compares the file with the catalogue, and marks a failed lookup to be tried 
   c.data.prepare("UPDATE isbn_lookups SET result = NULL, error = 'offline', looked_up_at = ?").run(new Date().toISOString());
   expect(await checkMetadata(c, config, read("The First Book", ["Grace Hopper"]))).toMatchObject({ failed: true, reasons: [expect.stringMatching(/lookup failed \(offline\)/)] });
 });
+
+it("takes the ISBN from the book's other format, whichever is checked first", async () => {
+  const isbn = "9780306406157";
+  // What reading each file gives; checking it again then uses this.
+  const reads = async (name: string, authors: string[], own?: string) => {
+    write(name, name.endsWith("pdf") ? makePdf({ pages: [[`Words of ${name}`]] }) : epub(`Book ${name}`));
+    await scanIntake(c, config);
+    await check([name]);
+    const { sha256 } = rowOf(name), read = knownRead(c.data, sha256!, name)!;
+    Object.assign(read.extracted, { title: "The First Book", authors, identifiers: own ? { isbn: own } : {}, printed_isbns: [] });
+    c.data.prepare("UPDATE intake_checks SET read = ? WHERE sha256 = ?").run(JSON.stringify(read), sha256);
+  };
+  await reads("A.epub", ["Grace Hopper"]);
+  await reads("B.pdf", ["Hopper, Grace"], isbn);
+  await check(["A.epub"]);
+  expect(rowOf("A.epub").check).toMatchObject({ isbn: null, reasons: ["No ISBN found."] });
+  await check(["A.epub", "B.pdf"]);
+  expect(c.intakeCheck.summary).toBe("Checked 2 files: 0 to look at.");
+  expect(rowOf("A.epub").check).toMatchObject({ isbn, isbn_from: "B.pdf", reasons: [] });
+  expect(rowOf("B.pdf").check!.isbn_from).toBeUndefined();
+  expect(listIntake(c, config).checks).toEqual({ unchecked: 0, attention: 0, ok: 2 });
+  await check(["A.epub"]);
+  expect(c.intakeCheck.summary).toBe("Checked 1 file: 0 to look at.");
+  expect(rowOf("A.epub").check).toMatchObject({ isbn, isbn_from: "B.pdf" });
+  // A copy in the same format, or by someone else, gets nothing.
+  await reads("D.pdf", ["Grace Hopper"]);
+  await reads("E.epub", ["Alan Turing"]);
+  await check(["D.pdf", "E.epub"]);
+  expect(["D.pdf", "E.epub"].map(name => rowOf(name).check!.isbn)).toEqual([null, null]);
+  // Another edition's PDF: no telling which ISBN is right.
+  await reads("C.pdf", ["Grace Hopper"], "9780131103627");
+  await check(["A.epub", "C.pdf"]);
+  expect(c.intakeCheck.summary).toBe("Checked 2 files: 1 to look at.");
+  expect(rowOf("A.epub").check).toMatchObject({ isbn: null, reasons: ["No ISBN found."] });
+});

@@ -1427,6 +1427,7 @@ copy of the reading and matching rules.
    are small. They are stamped with `UPLOAD_METADATA_SCAN` and the catalogue collector's version. Staging a checked
    file reuses them and only copies the file.
 4. **Row status.** Built. Not checked, checking, checked, or needs attention and why, with filters for these.
+   A file with no ISBN takes the one from its other format, so a Kindle EPUB isn't flagged when its PDF has it.
 5. **Not built: page samples.** The text of the pages that `extractUploadMetadata` reads, kept so that a better
    reading rule is applied without reading the NAS again (about 37 GB in 2,700 files). They would need their own
    database. Worth it only if the rules keep changing after much of the folder has been checked.

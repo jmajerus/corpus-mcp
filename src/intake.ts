@@ -4,8 +4,7 @@ import path from "node:path";
 import { readCatalogue } from "./calibre.js";
 import type { Config } from "./config.js";
 import type { DataStore } from "./data.js";
-import { normal, normalAuthorsKey } from "./duplicates.js";
-import { CHECK_JOIN, CHECK_VERSION, type CheckResult, checkCounts, knownRead, pruneChecks } from "./intake-findings.js";
+import { CHECK_JOIN, CHECK_VERSION, type CheckResult, checkCounts, knownRead, nameKey, pruneChecks } from "./intake-findings.js";
 import { isbn13, validIsbn } from "./isbn.js";
 import { type Corpus, type IntakeProgress, ToolError } from "./tools.js";
 import {
@@ -538,10 +537,6 @@ function libraryLookup(c: Corpus): LibraryLookup {
   const byKey = new Map<string, { id: string; title: string }[]>();
   const add = (key: string | null, book: { id: string; title: string }) => { if (key) byKey.set(key, [...byKey.get(key) ?? [], book]); };
   const isbnKey = (raw: string | null) => { const valid = raw && validIsbn(raw); return valid ? `isbn ${isbn13(valid)}` : null; };
-  const nameKey = (title: string | null, authors: string[]) => {
-    const t = normal(title ?? ""), a = normalAuthorsKey(authors);
-    return t && a ? `name ${t}|${a}` : null;
-  };
   for (const b of c.db.prepare("SELECT id, title, authors, isbn FROM books").all() as { id: string; title: string; authors: string; isbn: string | null }[]) {
     const book = { id: b.id, title: b.title };
     add(isbnKey(b.isbn), book);

@@ -6,6 +6,7 @@ import type { Config } from "./config.js";
 import { type CoverQuery, coverSha256, findCover } from "./covers.js";
 import { type BookContents, contentFindings, contentProfile, isPending } from "./duplicate-contents.js";
 import { type DuplicateBook, GREYSCALE_COVER, candidateBooks, coverColour, identifierKey, normal, normalAuthorsKey, sizeWarnings, unrelatedBooks } from "./duplicates.js";
+import { NO_ISBN } from "./intake-findings.js";
 import { editorsAmong } from "./creator-roles.js";
 import { isbn13, validIsbn } from "./isbn.js";
 import { type IsbnRecord, MISS_RETRY_MS } from "./isbn-lookup.js";
@@ -422,7 +423,7 @@ export async function checkMetadata(c: Corpus, config: Config, read: UploadFileR
   const rec: BookFacts = { extracted, draft: { title: extracted.title, authors: extracted.authors, ...(extracted.editors?.length ? { editors: extracted.editors } : {}), year: extracted.year, tags: [] } };
   const isbns = lookupIsbns(rec), reasons: string[] = [];
   let isbn: string | null = isbns[0] ?? null, error: string | undefined;
-  if (!isbns.length) reasons.push("No ISBN found.");
+  if (!isbns.length) reasons.push(NO_ISBN);
   else if (config.isbnLookup) {
     const title = lookupTitle(rec);
     const evidence = await catalogueEvidence(c.data, isbns, { title, firstFound: true });

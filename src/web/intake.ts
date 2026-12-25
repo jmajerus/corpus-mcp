@@ -73,7 +73,7 @@ function checkHtml(row) {
   if (row.status !== "candidate") return "";
   if (checkingNow() && check.progress.file === row.path) return '<br><span class="badge"><span class="sign" aria-hidden="true">…</span>Checking</span>';
   if (!row.check) return '<br><span class="note">Not checked</span>';
-  const facts = [row.check.isbn ? "ISBN " + row.check.isbn : "", row.check.year || ""].filter(Boolean).join(" · ");
+  const facts = [row.check.isbn ? "ISBN " + row.check.isbn + (row.check.isbn_from ? " (from " + row.check.isbn_from + ")" : "") : "", row.check.year || ""].filter(Boolean).join(" · ");
   return "<br>" + (row.check.reasons.length
     ? '<span class="badge warn"><span class="sign" aria-hidden="true">!</span>Needs attention</span>' + row.check.reasons.map((r) => '<br><span class="warning">' + esc(r) + "</span>").join("")
     : '<span class="badge good"><span class="sign" aria-hidden="true">✓</span>Checked</span>') +

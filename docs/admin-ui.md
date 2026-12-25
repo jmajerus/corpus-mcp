@@ -563,7 +563,9 @@ scan and counts as changed there.
 **Check files** is optional. It reads the ticked files, or every ready file not checked yet, and looks up their
 ISBNs, without staging anything. Each row then says **Checked** or **Needs attention**, with the reason: no author,
 no ISBN, a catalogue title or names that disagree with the file's, or a lookup that failed. It also names a library
-book with the same ISBN, or the same title and authors. The buttons above the list show only the files not checked,
+book with the same ISBN, or the same title and authors. A file with no ISBN takes the one found in its other format
+(an EPUB's from the PDF of the same title and authors, once both are checked), and the row names the file it came from. This
+is for the check only: staging doesn't write that ISBN to the book. The buttons above the list show only the files not checked,
 needing attention, or checked. A file found damaged or with DRM moves to **Damaged or DRM**.
 
 A check runs in the background, and any tab shows its progress. It waits
