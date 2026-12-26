@@ -89,6 +89,36 @@ it("gives a new selection a new request id", async () => {
   expect(r.posts[1].request_id).not.toBe(r.posts[0].request_id);
 });
 
+it("saves a selection across pages as the stored text joins them, without the headings between", async () => {
+  const pages: ReaderPagesResponse = {
+    ...PAGES, page_count: 3, page_kind: "location", end: 3, quotes: [],
+    pages: [
+      { page: 1, label: null, section: "Risk", text: "First paragraph.", separator_before: "\n\n" },
+      { page: 2, label: null, section: "Risk", text: "Second one.", separator_before: "\n\n" },
+      { page: 3, label: null, section: "Risk", text: "Third.", separator_before: "" },
+    ],
+  };
+  const r = await mount([{ saved: false, reason: "No." }, { saved: false, reason: "No." }, { saved: false, reason: "No." }], pages);
+  const doc = r.dom.window.document;
+  const text = (n: number) => doc.querySelector(`.rd-pg[data-page="${n}"] .rd-text`)!.firstChild!;
+  const heading = (n: number) => doc.querySelector(`.rd-pg[data-page="${n}"] h2`)!.firstChild!;
+  const select = (from: Node, a: number, to: Node, b: number) => {
+    // Dragged backwards, so the focus comes before the anchor.
+    r.dom.window.getSelection()!.setBaseAndExtent(to, b, from, a);
+    doc.dispatchEvent(new r.dom.window.Event("selectionchange"));
+  };
+  select(text(1), 6, text(3), 5);
+  await r.save();
+  expect(r.posts[0]).toMatchObject({ text: "paragraph.\n\nSecond one.Third", page: 1 });
+  // Ends that fall in a heading take in only the text beside it, and the page is the one the text is on.
+  select(text(1), 16, heading(3), 4);
+  await r.save();
+  expect(r.posts[1]).toMatchObject({ text: "Second one.", page: 2 });
+  select(heading(2), 2, text(2), 6);
+  await r.save();
+  expect(r.posts[2]).toMatchObject({ text: "Second", page: 2 });
+});
+
 it("says on each highlight whether its quote is public, and outlines a public one", async () => {
   const quote = PAGES.quotes[0];
   const page = (quotes: ReaderPagesResponse["quotes"], site?: ReaderPagesResponse["public_site"]) =>
