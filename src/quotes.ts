@@ -24,6 +24,14 @@ export function pagesOf(db: DB, bookId: string, from: number, to: number): PageT
 }
 
 /**
+ * Matches in one book only. A book's passages are stored in one run of ids, so the range keeps SQLite from
+ * reading every match in the library from disk to see whose it is: a passage of common words held the server
+ * for 76 s (2026-12-25). The book_id test still decides, should a run ever hold another book's passages.
+ */
+const IN_BOOK = `x.book_id = @book AND passages_fts.rowid
+    BETWEEN (SELECT min(id) FROM passages WHERE book_id = @book) AND (SELECT max(id) FROM passages WHERE book_id = @book)`;
+
+/**
  * The quote's place in the book, searched outward from the given page: that page, then a page either
  * side (a quote crossing a page break), then two pages either side, then pages the full-text index
  * suggests anywhere in the book.
@@ -57,7 +65,7 @@ export function find(db: DB, book: BookRow, page: number | undefined, text: stri
     : toFtsQuery(words.join(" "));
   const candidates = db.prepare(`
     SELECT DISTINCT x.page_index FROM passages_fts JOIN passages x ON x.id = passages_fts.rowid
-    WHERE passages_fts MATCH ? AND x.book_id = ? ORDER BY bm25(passages_fts) LIMIT 6`).pluck().all(query, book.id) as number[];
+    WHERE passages_fts MATCH @match AND ${IN_BOOK} ORDER BY bm25(passages_fts) LIMIT 6`).pluck().all({ match: query, book: book.id }) as number[];
   for (const q of candidates) {
     const hit = attempt(q - 1, q + 1);
     if (hit) return hit;
@@ -71,8 +79,8 @@ export function suggestions(c: Corpus, book: BookRow, text: string) {
   if (!words.length) return [];
   return c.db.prepare(`
     SELECT x.page_index, snippet(passages_fts, 0, '«', '»', '…', 30) AS snippet FROM passages_fts JOIN passages x ON x.id = passages_fts.rowid
-    WHERE passages_fts MATCH ? AND x.book_id = ? ORDER BY bm25(passages_fts) LIMIT 3`)
-    .all(words.map((w) => `"${w.replace(/"/g, '""')}"`).join(" OR "), book.id)
+    WHERE passages_fts MATCH @match AND ${IN_BOOK} ORDER BY bm25(passages_fts) LIMIT 3`)
+    .all({ match: words.map((w) => `"${w.replace(/"/g, '""')}"`).join(" OR "), book: book.id })
     .map((r) => ({ page: (r as { page_index: number }).page_index + 1, snippet: (r as { snippet: string }).snippet }));
 }
 
