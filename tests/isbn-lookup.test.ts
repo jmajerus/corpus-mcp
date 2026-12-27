@@ -196,7 +196,7 @@ describe("staging a file with an ISBN", () => {
     expect(item.isbn_lookup.filled).toEqual(["editors"]);
   });
 
-  it("keeps the authors a rights notice names over the catalogue's, and marks those who are its editors", async () => {
+  it("keeps the authors named in a rights notice over the catalogue's, and marks those who are its editors", async () => {
     fakeCatalogues();
     const staged = (file: string, people: string) => stageUpload(c, config, file, makePdf({ pages: [["Front matter"], [`ISBN ${EDITED}`, `The right of ${people}`, "to be identified as the authors of this work has been asserted."]] }));
     const a = staged("Towards Interoperable Research Infrastructures.pdf", "Kelly Oliver");

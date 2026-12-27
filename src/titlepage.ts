@@ -104,7 +104,7 @@ const COPYRIGHT_ACT = /\bcopyright,?\s+designs?,?\s*(?:and|&)\s*patents?\s+acts?
  * "The right of A, B and C to be identified as the authors of this work has been asserted…". Not a right
  * to a part of the book ("as the author of the introduction"), which in a classic is all there is.
  */
-const ASSERTED = /\brights?\s+of\s+((?:(?!\bto\s+be\s+identified\b)[^©]){3,600}?),?\s+to\s+be\s+identified\s+as\s+(?:the\s+)?(?:joint\s+|co-?)?(?:authors?|editors?)\b(?!\s+of\s+(?:the\s+|this\s+|his\s+|her\s+|their\s+)?(?:introduct|foreword|preface|afterword|notes|translation|illustration|chapter|commentary|appendi))/gi;
+const ASSERTED = /\brights?\s+of\s+((?:(?!\bto\s+be\s+identified\b)[^©]){3,600}?),?\s+to\s+be\s+identified\s+as\s+(?:the\s+)?(?:joint\s+|co-?)?(?:authors?|editors?)\b(?!\s+of\s+(?:an?\s+|the\s+|this\s+|his\s+|her\s+|their\s+)?(?:introduct|foreword|preface|afterword|notes|translation|illustration|chapter|commentary|appendi))/gi;
 
 /** A biography's opening name: "Rahul Sharma is…", "Ivo Pinto, CISSP, is…". */
 const LEAD = /^\s*((?:(?:Dr|Prof)\.?\s+)?\p{Lu}[\p{L}'’.-]*(?:\s+(?:\p{Lu}[\p{L}'’.-]*|de|da|di|del|der|van|von|la|le|bin|al)){1,3})(?=,|\s+(?:is|has|was|works|holds|serves|leads|lives|joined|started|spent|currently|began|brings|teaches|did|earned|received|graduated|studied|completed)\b)/u;
@@ -189,7 +189,8 @@ function findTitle(pages: ScanPage[], calibreTitle: string, exact = false): Titl
 export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { findTitle?: boolean } = {}): TitlePageScan {
   const found = new Map<string, AuthorCandidate>();
   const nameKey = (name: string) => squash(name.replace(/,.*$/, ""));
-  const asserted = new Set<string>();
+  // The names of every rights notice, used only when all of them read as people.
+  const asserted: { name: string; page: ScanPage; at: number }[] = [];
   let assertedWhole = true;
   const add = (raw: string, source: AuthorSource, page: ScanPage, at: number) => {
     const name = personName(raw);
@@ -246,11 +247,8 @@ export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { f
     }
     for (const m of text.matchAll(ASSERTED)) {
       const people = splitNames(m[1].replace(/(\p{L}-)\s+(?=\p{Lu})/gu, "$1").replace(/\s+/g, " "));
-      if (!people.every((n) => personName(n))) { assertedWhole = false; continue; }
-      for (const n of people) {
-        add(n, "asserted", p, m.index);
-        asserted.add(nameKey(personName(n)!));
-      }
+      if (!people.every((n) => personName(n))) assertedWhole = false;
+      for (const name of people) asserted.push({ name, page: p, at: m.index });
     }
     const lines = text.split("\n");
     for (const [i, printed] of lines.entries()) {
@@ -270,6 +268,16 @@ export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { f
           .replace(/^[\s,.:]*(?:by\s+)?/i, "").replace(/\s+by\s+/i, " ").replace(/[\s,.]+$/, "");
         if (holder) for (const n of splitNames(holder)) add(n, "copyright", p, at);
       }
+    }
+  }
+
+  // Held as candidates of their own, so nothing dropped from the title page's names below can drop them.
+  const authorsAsserted = new Set<AuthorCandidate>();
+  if (assertedWhole) {
+    for (const { name, page, at } of asserted) {
+      add(name, "asserted", page, at);
+      const candidate = found.get(nameKey(personName(name)!));
+      if (candidate) authorsAsserted.add(candidate);
     }
   }
 
@@ -378,6 +386,6 @@ export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { f
     }
   }
   const authors = [...order.map((k) => found.get(k)!), ...[...found.entries()].filter(([k]) => !order.includes(k)).map(([, v]) => v)];
-  if (asserted.size && assertedWhole) return { authors: [...asserted].map((k) => found.get(k)!), title };
+  if (authorsAsserted.size) return { authors: [...authorsAsserted], title };
   return { authors, title };
 }
