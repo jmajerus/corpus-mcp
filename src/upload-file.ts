@@ -76,7 +76,10 @@ export interface ExtractedUploadMetadata {
   metadata_source: "embedded" | "titlepage" | "filename";
   /** The names in authors the file marks as editors (an EPUB's opf:role or refines role "edt"). */
   editors?: string[];
-  /** True when authors were read off the pages (scanTitlePage): a guess, which a catalogue's names replace. */
+  /**
+   * True when authors were read off the pages (scanTitlePage): a guess, which a catalogue's names
+   * replace. Not set for names from a "right to be identified as the author" notice, which gives them all.
+   */
   authors_guessed?: boolean;
   author_order_aligned?: boolean;
   /** The UPLOAD_METADATA_SCAN this was read with; older records are read again (evaluateStagedUpload). */
@@ -350,10 +353,11 @@ function recordIdentifier(identifiers: Record<string, string>, scheme: string, r
  * adverts (ownPrintedIsbns); 2, 20 front pages of a PDF and names under the title (scanTitlePage); 3, the
  * printed title for one from a file name, and "About the author" names only where a paragraph starts; 4,
  * an EPUB's editors (creators and contributors with the role "edt"); 5, no author from a journal named
- * after a © in a reference list, and authors_guessed. Bump it for a change to sniffUpload too: files checked
+ * after a © in a reference list, and authors_guessed; 6, authors taken from the notice that
+ * asserts their right to be identified, and none from the act it cites. Bump it for a change to sniffUpload too: files checked
  * on the Intake page keep both (src/intake-findings.ts).
  */
-export const UPLOAD_METADATA_SCAN = 5;
+export const UPLOAD_METADATA_SCAN = 6;
 
 /** The front pages of a PDF read for its metadata, as many as the indexer reads for a library book. */
 const PDF_FRONT_PAGES = 20;
@@ -448,7 +452,7 @@ export function extractUploadMetadata(data: Buffer, ext: UploadExtension, filena
         const tp = scanTitlePage(matter, out.title, { findTitle: guessed });
         if (!out.authors.length && tp.authors.length) {
           out.authors = tp.authors.map(a => a.name);
-          out.authors_guessed = true;
+          if (!tp.authors[0].sources.includes("asserted")) out.authors_guessed = true;
           if (out.metadata_source === "filename") out.metadata_source = "titlepage";
         }
         if (guessed && tp.title) {
@@ -498,7 +502,7 @@ export function extractUploadMetadata(data: Buffer, ext: UploadExtension, filena
           const tp = scanTitlePage(pages, out.title, { findTitle: guessed });
           if (!out.authors.length && tp.authors.length) {
             out.authors = tp.authors.map(a => a.name);
-            out.authors_guessed = true;
+            if (!tp.authors[0].sources.includes("asserted")) out.authors_guessed = true;
             if (out.metadata_source === "filename") out.metadata_source = "titlepage";
           }
           if (guessed && tp.title) {

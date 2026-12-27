@@ -5,6 +5,9 @@
  * printed year, a wrong author does more harm than a missing one, so nothing here goes into a citation.
  *
  * Authors come from, most reliable first:
+ *   asserted     the British notice "The right of A and B to be identified as the authors of this work". It
+ *                names them all, so when every name in it reads as one, nothing else is an author: not a
+ *                series editor, a reviewer quoted on the cover, or a heading
  *   about        an "About the author(s)" section: each paragraph that opens with a name ("Rahul Sharma is…")
  *   by           a "by …" line ("BY WILLIAM STRUNK, Jr.")
  *   copyright    the copyright holder ("Copyright 2016 by Kelly Oliver", "© Kit Eason 2022"), not a publisher
@@ -15,7 +18,7 @@
  *                name in it reads as one ("Nasser Kehtarnavaz, Fatemeh Saki, and Arian Azarang").
  */
 
-export type AuthorSource = "about" | "by" | "copyright" | "credits" | "title_page";
+export type AuthorSource = "asserted" | "about" | "by" | "copyright" | "credits" | "title_page";
 
 export interface AuthorCandidate {
   name: string;
@@ -36,7 +39,7 @@ export interface TitlePageScan {
 }
 
 /** Bump when scanTitlePage changes, so the indexer recomputes stored candidates (no re-extraction). */
-export const TITLE_PAGE_SCAN_VERSION = 7;
+export const TITLE_PAGE_SCAN_VERSION = 8;
 
 export interface ScanPage { page_index: number; section_path: string | null; text: string }
 
@@ -93,6 +96,16 @@ function splitNames(list: string): string[] {
   return list.split(/\s*(?:,\s*(?:and|&)\s+|,(?!\s*(?:jr|sr|ii|iii|iv|inc|llc|ltd|co|corp|plc|gmbh|ag|s\.?a|pty|limited|incorporated)\b)|;|\s+and\s+|\s*&\s*)\s*/i)
     .map((s) => s.trim()).filter(Boolean);
 }
+
+/** The act a British copyright page names: the word in it is no copyright notice. */
+const COPYRIGHT_ACT = /\bcopyright,?\s+designs?,?\s*(?:and|&)\s*patents?\s+acts?\b/gi;
+
+/**
+ * "The right of A, B and C to be identified as the authors of this work has been asserted…". What they are the
+ * authors of must be the whole book, or not be said: a right to a part of it ("as the author of the
+ * introduction", "of the epilogue") is, in a classic, all there is.
+ */
+const ASSERTED = /\brights?\s+of\s+((?:(?!\bto\s+be\s+identified\b)[^©]){3,600}?),?\s+to\s+be\s+identified\s+as\s+(?:the\s+)?(?:joint\s+|co-?)?(?:authors?|editors?)\b(?:(?!\s+(?:of|for)\b)|(?=\s+of\s+(?:the\s+|this\s+|his\s+|her\s+|their\s+)?(?:(?:original|entire|whole|present|literary|edited)\s+)?(?:works?|books?|volumes?|text|publication|edition|novel|collection|anthology|handbook|editorial\s+(?:material|matter|content)s?)\b))/gi;
 
 /** A biography's opening name: "Rahul Sharma is…", "Ivo Pinto, CISSP, is…". */
 const LEAD = /^\s*((?:(?:Dr|Prof)\.?\s+)?\p{Lu}[\p{L}'’.-]*(?:\s+(?:\p{Lu}[\p{L}'’.-]*|de|da|di|del|der|van|von|la|le|bin|al)){1,3})(?=,|\s+(?:is|has|was|works|holds|serves|leads|lives|joined|started|spent|currently|began|brings|teaches|did|earned|received|graduated|studied|completed)\b)/u;
@@ -176,14 +189,19 @@ function findTitle(pages: ScanPage[], calibreTitle: string, exact = false): Titl
 /** Author candidates and, for a mangled Calibre title (or when asked), the printed title, from a book's front matter and "about" pages. */
 export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { findTitle?: boolean } = {}): TitlePageScan {
   const found = new Map<string, AuthorCandidate>();
+  const nameKey = (name: string) => squash(name.replace(/,.*$/, ""));
+  // The names of every rights notice, used only when all of them read as people.
+  const asserted: { name: string; page: ScanPage; at: number }[] = [];
+  let assertedWhole = true;
   const add = (raw: string, source: AuthorSource, page: ScanPage, at: number) => {
     const name = personName(raw);
     if (!name) return;
-    const key = squash(name.replace(/,.*$/, ""));
+    const key = nameKey(name);
     if (!key) return;
     const seen = found.get(key);
     if (seen) {
       if (!seen.sources.includes(source)) seen.sources.push(source);
+      if (source === "asserted") seen.name = name;
       return;
     }
     found.set(key, { name, sources: [source], page: page.page_index + 1, context: lineAt(page.text, at) });
@@ -228,9 +246,15 @@ export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { f
       }
       if (stop < 0) about = { page_index: p.page_index, section: p.section_path, last: previous, carried: continues && !heading ? carried + 1 : 0 };
     }
+    for (const m of text.matchAll(ASSERTED)) {
+      const people = splitNames(m[1].replace(/(\p{L}-)\s+(?=\p{Lu})/gu, "$1").replace(/\s+/g, " "));
+      if (!people.every((n) => personName(n))) assertedWhole = false;
+      for (const name of people) asserted.push({ name, page: p, at: m.index });
+    }
     const lines = text.split("\n");
-    for (const [i, line] of lines.entries()) {
-      const at = text.indexOf(line);
+    for (const [i, printed] of lines.entries()) {
+      const at = text.indexOf(printed);
+      const line = printed.replace(COPYRIGHT_ACT, " ");
       const by = line.match(/^\s*(?:written\s+|edited\s+)?by\s+(.{3,100})$/i);
       if (by) for (const n of splitNames(by[1])) add(n, "by", p, at);
       // A copyright holder, unless the line is about a part of the book (a translation, notes, an introduction).
@@ -245,6 +269,16 @@ export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { f
           .replace(/^[\s,.:]*(?:by\s+)?/i, "").replace(/\s+by\s+/i, " ").replace(/[\s,.]+$/, "");
         if (holder) for (const n of splitNames(holder)) add(n, "copyright", p, at);
       }
+    }
+  }
+
+  // Held as candidates of their own, so nothing dropped from the title page's names below can drop them.
+  const authorsAsserted = new Set<AuthorCandidate>();
+  if (assertedWhole) {
+    for (const { name, page, at } of asserted) {
+      add(name, "asserted", page, at);
+      const candidate = found.get(nameKey(personName(name)!));
+      if (candidate) authorsAsserted.add(candidate);
     }
   }
 
@@ -346,12 +380,13 @@ export function scanTitlePage(pages: ScanPage[], calibreTitle: string, opts: { f
       if (parts.length === 1 && next.split(/\s+/).length > 3) continue;
       for (const n of parts) {
         add(n, "title_page", p, p.text.indexOf(lines[k + 1]));
-        const key = squash(personName(n)!.replace(/,.*$/, ""));
+        const key = nameKey(personName(n)!);
         if (!found.get(key)!.sources.includes("title_page")) found.get(key)!.sources.push("title_page");
         if (!order.includes(key)) order.push(key);
       }
     }
   }
   const authors = [...order.map((k) => found.get(k)!), ...[...found.entries()].filter(([k]) => !order.includes(k)).map(([, v]) => v)];
+  if (authorsAsserted.size) return { authors: [...authorsAsserted], title };
   return { authors, title };
 }

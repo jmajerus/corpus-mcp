@@ -136,6 +136,42 @@ describe("title-page scan", () => {
     expect(names(scanTitlePage([page(1, "Copyright © 1962 by Alfred A. Knopf, Inc.")], "A Book"))).toEqual([]);
   });
 
+  it("takes only the authors named in a rights notice", () => {
+    const act = "has been asserted in accordance with sections 77 and 78 of the Copyright, Designs and Patents Act 1988.";
+    const series = page(1, "Edited by Rory Cox and Faye Donnelly");
+    const read = (text: string) => scanTitlePage([series, page(4, text)], "The Conflict and War Crimes");
+    const r = read(`© 2025 Pilecki Institute\n\nThe right of Patrycja Grzebyk and Dominika\nUczkiewicz to be identified as the authors of the editorial material, and of the authors for their individual chapters, ${act}`);
+    expect(names(r)).toEqual(["Patrycja Grzebyk", "Dominika Uczkiewicz"]);
+    expect(r.authors[0].sources).toContain("asserted");
+    expect(names(read(`The rights of Kati Hannken-\nIlljes, and Menno H. Reijven to be identified as editors of this work ${act}`))).toEqual(["Kati Hannken-Illjes", "Menno H. Reijven"]);
+    // No names, or the author of only a part: the other names stand, but never the act.
+    const others = ["Rory Cox", "Faye Donnelly"];
+    expect(names(read(`The right of the editors to be identified as the authors of the editorial material ${act}`))).toEqual(others);
+    expect(names(read(`The right of Jane Smith to be identified as the author of the introduction ${act}`))).toEqual(others);
+    expect(names(read(`The right of Jane Smith to be identified as the author of an introduction ${act}`))).toEqual(others);
+    expect(names(read(`The right of Jane Smith to be identified as the author of a translation ${act}`))).toEqual(others);
+    for (const part of ["the epilogue", "the dedication", "the index", "this bibliography", "Chapter 3"]) {
+      expect(names(read(`The right of Jane Smith to be identified as the author of ${part} ${act}`))).toEqual(others);
+    }
+    for (const whole of ["", " of this work", " of the Work", " of this book", " of the editorial matter", "/editor of this work"]) {
+      expect(names(read(`The right of Jane Smith to be identified as the author${whole} ${act}`))).toEqual(["Jane Smith"]);
+    }
+    // A name that can't be read leaves the whole notice out, and any other notice with it.
+    const smith = `The right of Jane Smith to be identified as the author of this work ${act}`;
+    expect(names(read(`The right of Jane Smith and the Institute of 1955 to be identified as the authors of this work ${act}`))).toEqual(others);
+    const two = read(`${smith}\n\nThe right of the editors to be identified as the editors of this work ${act}`);
+    expect(names(two)).toEqual(others);
+    expect(two.authors.flatMap((a) => a.sources)).not.toContain("asserted");
+    expect(names(read("Asserted under the Copyright, Design & Patents Act 1988.\n© 2020 Jane Smith")).sort()).toEqual([...others, "Jane Smith"].sort());
+  });
+
+  it("keeps a rights notice's authors when the title page gives many names on lines of their own", () => {
+    const people = ["Ann Archer", "Ben Baker", "Cal Carter", "Dee Draper", "Eve Eaton", "Fay Fisher", "Gus Glover", "Hal Hunter"];
+    const title = page(1, `The Conflict\n${people.join("\n")}\n${["Key Points", "Covalent Bonds", "Main Ideas", "Next Steps", "Open Doors", "Past Lives", "Quick Wins"].join("\n")}`, "Title Page");
+    const notice = page(4, `The right of\n${people.slice(0, -1).join(",\n")} and\n${people.at(-1)}\nto be identified as the authors of this work has been asserted.`);
+    expect(names(scanTitlePage([title, notice], "The Conflict"))).toEqual(people);
+  });
+
   it("tells apart names in any script", () => {
     const r = scanTitlePage([page(3, "Об авторах\n\nAbout the authors\n\nИван Иванов is a historian.\n\nАнна Петрова is a linguist.", "Contributors")], "Книга");
     expect(names(r)).toEqual(["Иван Иванов", "Анна Петрова"]);
