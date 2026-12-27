@@ -861,7 +861,7 @@ for the taxonomy's owner. First consumer: CC's reference planning ("which
 books I own can back a puzzle in Political Behavior?").
 
 Related: the manuscript toolkit plan
-(`struggle-against-dehumanization/notes/manuscript-toolkit-plan.md`) would
+(`struggle-against-dehumanization/docs/Manuscript Notes/manuscript-toolkit-plan.md`) would
 be another consumer, using these terms for what a passage is *about*
 alongside IASP for what it *does*.
 
