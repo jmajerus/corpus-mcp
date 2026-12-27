@@ -150,6 +150,12 @@ describe("title-page scan", () => {
     expect(names(read(`The right of Jane Smith to be identified as the author of the introduction ${act}`))).toEqual(others);
     expect(names(read(`The right of Jane Smith to be identified as the author of an introduction ${act}`))).toEqual(others);
     expect(names(read(`The right of Jane Smith to be identified as the author of a translation ${act}`))).toEqual(others);
+    for (const part of ["the epilogue", "the dedication", "the index", "this bibliography", "Chapter 3"]) {
+      expect(names(read(`The right of Jane Smith to be identified as the author of ${part} ${act}`))).toEqual(others);
+    }
+    for (const whole of ["", " of this work", " of the Work", " of this book", " of the editorial matter", "/editor of this work"]) {
+      expect(names(read(`The right of Jane Smith to be identified as the author${whole} ${act}`))).toEqual(["Jane Smith"]);
+    }
     // A name that can't be read leaves the whole notice out, and any other notice with it.
     const smith = `The right of Jane Smith to be identified as the author of this work ${act}`;
     expect(names(read(`The right of Jane Smith and the Institute of 1955 to be identified as the authors of this work ${act}`))).toEqual(others);

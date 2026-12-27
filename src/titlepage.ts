@@ -101,10 +101,11 @@ function splitNames(list: string): string[] {
 const COPYRIGHT_ACT = /\bcopyright,?\s+designs?,?\s*(?:and|&)\s*patents?\s+acts?\b/gi;
 
 /**
- * "The right of A, B and C to be identified as the authors of this work has been asserted…". Not a right
- * to a part of the book ("as the author of the introduction"), which in a classic is all there is.
+ * "The right of A, B and C to be identified as the authors of this work has been asserted…". What they are the
+ * authors of must be the whole book, or not be said: a right to a part of it ("as the author of the
+ * introduction", "of the epilogue") is, in a classic, all there is.
  */
-const ASSERTED = /\brights?\s+of\s+((?:(?!\bto\s+be\s+identified\b)[^©]){3,600}?),?\s+to\s+be\s+identified\s+as\s+(?:the\s+)?(?:joint\s+|co-?)?(?:authors?|editors?)\b(?!\s+of\s+(?:an?\s+|the\s+|this\s+|his\s+|her\s+|their\s+)?(?:introduct|foreword|preface|afterword|notes|translation|illustration|chapter|commentary|appendi))/gi;
+const ASSERTED = /\brights?\s+of\s+((?:(?!\bto\s+be\s+identified\b)[^©]){3,600}?),?\s+to\s+be\s+identified\s+as\s+(?:the\s+)?(?:joint\s+|co-?)?(?:authors?|editors?)\b(?:(?!\s+(?:of|for)\b)|(?=\s+of\s+(?:the\s+|this\s+|his\s+|her\s+|their\s+)?(?:(?:original|entire|whole|present|literary|edited)\s+)?(?:works?|books?|volumes?|text|publication|edition|novel|collection|anthology|handbook|editorial\s+(?:material|matter|content)s?)\b))/gi;
 
 /** A biography's opening name: "Rahul Sharma is…", "Ivo Pinto, CISSP, is…". */
 const LEAD = /^\s*((?:(?:Dr|Prof)\.?\s+)?\p{Lu}[\p{L}'’.-]*(?:\s+(?:\p{Lu}[\p{L}'’.-]*|de|da|di|del|der|van|von|la|le|bin|al)){1,3})(?=,|\s+(?:is|has|was|works|holds|serves|leads|lives|joined|started|spent|currently|began|brings|teaches|did|earned|received|graduated|studied|completed)\b)/u;
