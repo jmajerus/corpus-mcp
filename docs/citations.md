@@ -119,9 +119,12 @@ no author, several people in one author record, or a file name for a title
 ("awscloudprojects", "Book-layout1.indd"). The index looks for an "About the
 author(s)" section (stopping before the reviewers), "by …" lines, and the
 copyright holder (never a publisher, or the holder of a translation or an
-introduction), and uses the title page to order the names and confirm them. A
+introduction; the "Copyright, Designs and Patents Act" isn't a copyright line),
+and uses the title page to order the names and confirm them. A
 name printed only on the title page counts when its line holds one name, since
-"Rahul Sharma Vesa Kaihlavirta" is two people. A title that's a file name is
+"Rahul Sharma Vesa Kaihlavirta" is two people. A British book's "The right of A
+and B to be identified as the authors of this work" names all its authors, so
+when it can be read, no other name counts. A title that's a file name is
 matched to the printed line it was squashed from. Unlike a printed year, these
 are only candidates: a wrong author does more harm than a missing one, so they
 never go into a citation or a citekey. `status` lists them under

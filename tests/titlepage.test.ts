@@ -136,6 +136,21 @@ describe("title-page scan", () => {
     expect(names(scanTitlePage([page(1, "Copyright © 1962 by Alfred A. Knopf, Inc.")], "A Book"))).toEqual([]);
   });
 
+  it("takes the authors a rights notice names, and nobody else", () => {
+    const act = "has been asserted in accordance with sections 77 and 78 of the Copyright, Designs and Patents Act 1988.";
+    const series = page(1, "Edited by Rory Cox and Faye Donnelly");
+    const read = (text: string) => scanTitlePage([series, page(4, text)], "The Conflict and War Crimes");
+    const r = read(`© 2025 Pilecki Institute\n\nThe right of Patrycja Grzebyk and Dominika\nUczkiewicz to be identified as the authors of the editorial material, and of the authors for their individual chapters, ${act}`);
+    expect(names(r)).toEqual(["Patrycja Grzebyk", "Dominika Uczkiewicz"]);
+    expect(r.authors[0].sources).toContain("asserted");
+    expect(names(read(`The rights of Kati Hannken-\nIlljes, and Menno H. Reijven to be identified as editors of this work ${act}`))).toEqual(["Kati Hannken-Illjes", "Menno H. Reijven"]);
+    // No names, or the author of only a part: the other names stand, but never the act.
+    const others = ["Rory Cox", "Faye Donnelly"];
+    expect(names(read(`The right of the editors to be identified as the authors of the editorial material ${act}`))).toEqual(others);
+    expect(names(read(`The right of Jane Smith to be identified as the author of the introduction ${act}`))).toEqual(others);
+    expect(names(read("Asserted under the Copyright, Design & Patents Act 1988.\n© 2020 Jane Smith")).sort()).toEqual([...others, "Jane Smith"].sort());
+  });
+
   it("tells apart names in any script", () => {
     const r = scanTitlePage([page(3, "Об авторах\n\nAbout the authors\n\nИван Иванов is a historian.\n\nАнна Петрова is a linguist.", "Contributors")], "Книга");
     expect(names(r)).toEqual(["Иван Иванов", "Анна Петрова"]);
