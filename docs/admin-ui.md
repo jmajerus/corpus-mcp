@@ -130,7 +130,7 @@ Jobs that change Calibre never run directly:
    `.corpus-backups/<library>` folder beside the library, not inside it, and
    each apply prunes that folder: the newest 10 backups stay, and older ones
    while under 30 days old and within 1 GB in all. An apply stops before
-   changing anything if the library's disk has under 512 MB free.
+   changing the library if its disk still has under 512 MB free after that.
 
 A preview with nothing to do says *Nothing to apply*. An applied job links to
 its entries in the change log.

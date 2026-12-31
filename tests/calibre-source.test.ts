@@ -219,13 +219,50 @@ describe("corpus-source (forced command)", () => {
     expect(fs.existsSync(book)).toBe(true);
   });
 
+  it("counts a file that several backups link once, in the newest", () => {
+    fs.writeFileSync(path.join(tools, "calibre-tags.sh"), "echo ran\n");
+    const backups = path.join(host, ".corpus-backups", "main");
+    fs.mkdirSync(backups, { recursive: true });
+    const now = Date.now() / 1000;
+    // 13 recent backups; 10, 11 and 12 link one 3 MB file the library no longer has: 3 MB in all, not 9.
+    const first = path.join(backups, "metadata.db.before-tags-10.files", "gone.pdf");
+    for (let i = 0; i < 13; i++) {
+      const name = path.join(backups, `metadata.db.before-tags-${String(i).padStart(2, "0")}`);
+      fs.writeFileSync(name, "x");
+      if (i >= 10) {
+        fs.mkdirSync(`${name}.files`);
+        if (i === 10) fs.writeFileSync(first, Buffer.alloc(3 << 20));
+        else fs.linkSync(first, path.join(`${name}.files`, "gone.pdf"));
+        fs.utimesSync(`${name}.files`, now - i * 3600, now - i * 3600);
+      }
+      fs.utimesSync(name, now - i * 3600, now - i * 3600);
+    }
+    const kept = source("tags-apply", "{}", { CORPUS_BACKUP_MAX_MB: "5" });
+    expect(kept.status, kept.stderr).toBe(0);
+    expect(fs.readdirSync(backups)).toHaveLength(16);
+    // Over the cap, all three go, and the 3 MB is reported once.
+    expect(source("tags-apply", "{}", { CORPUS_BACKUP_MAX_MB: "2" }).stderr).toContain("removed 3 old backups (3 MB)");
+    expect(fs.readdirSync(backups)).toHaveLength(10);
+  });
+
   it("stops an apply before any change when the disk is nearly full, but not a preview or a health repair", () => {
     fs.writeFileSync(path.join(tools, "calibre-tags.sh"), "echo ran\n");
     const full = { CORPUS_MIN_FREE_MB: "999999999" };
     const out = source("tags-apply", "{}", full);
     expect(out.status).toBe(1);
     expect(out.stdout).not.toContain("ran");
-    expect(out.stderr).toMatch(/only \d+ MB is free.*Nothing was changed/);
+    expect(out.stderr).toMatch(/only \d+ MB is free.*Nothing in the library was changed/);
+    // Old backups are pruned even so: on a full disk, that may be what frees the space.
+    const backups = path.join(host, ".corpus-backups", "main");
+    const old = Date.now() / 1000 - 40 * 86400;
+    for (let i = 0; i < 11; i++) {
+      const name = path.join(backups, `metadata.db.before-tags-${String(i).padStart(2, "0")}`);
+      fs.writeFileSync(name, "x");
+      fs.utimesSync(name, old - i, old - i);
+    }
+    expect(source("tags-apply", "{}", full).status).toBe(1);
+    expect(fs.readdirSync(backups)).toHaveLength(10);
+    expect(fs.readdirSync(backups)).not.toContain("metadata.db.before-tags-10");
     expect(source("tags-preview", "{}", full).stdout).toContain("ran");
     expect(source("health-repair-apply", "{}", full).stderr).not.toContain("is free on");
   });

@@ -204,8 +204,9 @@ they take no space while the library has the file, and keep it if the library lo
 A linked file is not a separate copy, so a later edit made in place (Calibre embedding
 metadata in a file, say) changes the backup's too; Proxmox backups cover that.
 
-After pruning, an apply stops before changing anything if the library's disk has under
-512 MB free (`CORPUS_MIN_FREE_MB`). A health repair is exempt, since moving old backups
+After pruning, an apply stops before changing anything in the library if its disk still
+has under 512 MB free (`CORPUS_MIN_FREE_MB`). Pruning comes first, even if the apply then
+stops, because it may be what frees the space. A health repair is exempt, since moving old backups
 out of the library is how they come to be pruned. If the folder can't be created (the login
 can't write beside the library), the forced command says so and backs up into the
 library as before. Older backups already in the library are left where they are;

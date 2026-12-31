@@ -123,31 +123,37 @@ for p in pathlib.Path(sys.argv[1]).glob("metadata.db.before-*"):
     files.setdefault(name, []).extend(s for s in (f.lstat() for f in inside) if stat.S_ISREG(s.st_mode))
 # A file with more links than the backups hold is still in the library: removing the backup frees nothing.
 links = collections.Counter(s.st_ino for found in files.values() for s in found)
-def size(name):
-    return sum(s.st_size for s in files[name] if s.st_nlink <= links[s.st_ino])
 # A backup's age is its newest part's, so a pair is never split across the cut.
 def changed(name):
     return max(p.lstat().st_mtime for p in backups[name])
 cutoff = time.time() - DAYS * 86400
 total = removed = freed = 0
+counted = set()
 for i, name in enumerate(sorted(backups, key=changed, reverse=True)):
-    total += size(name)
+    # A file several backups link counts once, for the newest: removing only the older ones frees nothing.
+    size = 0
+    for s in files[name]:
+        if s.st_nlink <= links[s.st_ino] and s.st_ino not in counted:
+            counted.add(s.st_ino)
+            size += s.st_size
+    total += size
     if i >= KEEP and (total > LIMIT or changed(name) < cutoff):
         for p in backups[name]:
             shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
         removed += 1
-        freed += size(name)
+        freed += size
 if removed:
     print(f"corpus-source: removed {removed} old backups ({freed / 1e6:.0f} MB)", file=sys.stderr)
 PRUNE
   fi
-  # Stop before any change rather than part-way through one. A health repair is let through: it writes
+  # Stop before any change to the library rather than part-way through one. This comes after the pruning,
+  # which may be what frees the space: checked first, a full disk could never clear itself. A health repair is let through: it writes
   # little, and moving old backups out of the library is how they come to be pruned.
   [ "$SSH_ORIGINAL_COMMAND" = health-repair-apply ] && return 0
   local need="${CORPUS_MIN_FREE_MB:-512}" free
   free="$(df --output=avail -BM "$LIBRARY" | tail -n 1 | tr -dc '0-9')"
   if [ "${free:-0}" -lt "$need" ]; then
-    echo "corpus-source: only ${free:-0} MB is free on the library's disk, and a change needs $need MB. Nothing was changed. Free some space and try again." >&2
+    echo "corpus-source: only ${free:-0} MB is free on the library's disk, and a change needs $need MB. Nothing in the library was changed. Free some space and try again." >&2
     exit 1
   fi
 }
