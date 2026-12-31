@@ -468,6 +468,9 @@ class LibraryDatabase:
    return False
   rel = f"{self.books[book_id]['path']}/book.{fmt.lower()}"
   dst = self.lib / rel
+  if (self.lib / 'disk_full').exists():
+   dst.write_bytes(b'part')
+   raise OSError(28, 'No space left on device')
   shutil.copy2(src, dst)
   self.books[book_id]['formats'][fmt.upper()] = rel
   return True
@@ -560,6 +563,7 @@ class LibraryDatabase:
   });
 
   // 3. Apply the reviewed plan
+  fs.writeFileSync(path.join(libDir, "Ada Lovelace/The Same Book (1)/metadata.opf"), "<package/>");
   const applyPlan = {
     library: "main",
     items: prevItems.map((it, idx) => ({ ...it.upload_review.plan, data_base64: plan.items[idx].data_base64 })),
@@ -581,6 +585,9 @@ class LibraryDatabase:
     upload_applied: { id: "u2", action: "add_format", formats: ["EPUB"] },
   });
   expect(fs.readdirSync(libDir).some(f => f.startsWith("metadata.db.before-upload-"))).toBe(true);
+  // Adding a format saves the book's metadata.opf, never a copy of its book files.
+  const uploadFiles = path.join(libDir, fs.readdirSync(libDir).find(f => /^metadata\.db\.before-upload-.*\.files$/.test(f))!);
+  expect(fs.readdirSync(path.join(uploadFiles, "1"))).toEqual(["metadata.opf"]);
 
   // 4. Live identifier match (ISBN-10 matching book 1's ISBN-13 with different title/author) blocks unreviewed add_book, unless in known_matches
   const idMatchPlan = {
@@ -647,6 +654,19 @@ class LibraryDatabase:
   expect(partialApply.stderr).toContain("Could not add format EPUB to book 1.");
   expect(fs.readFileSync(path.join(libDir, "removed_formats.log"), "utf8").trim()).toBe("1:MOBI");
   expect(fs.existsSync(path.join(libDir, "Ada Lovelace/The Same Book (1)/book.mobi"))).toBe(false);
+
+  // 7. A disk that fills part-way through a format leaves no part-written file, and the book's own files alone
+  const bookDir = path.join(libDir, "Ada Lovelace/The Same Book (1)");
+  fs.rmSync(path.join(libDir, "fail_second_format"));
+  fs.rmSync(path.join(bookDir, "book.epub"), { force: true });
+  fs.writeFileSync(path.join(libDir, "disk_full"), "1");
+  const before = fs.readdirSync(bookDir).sort();
+  const fullPrev = runPy(JSON.stringify({ library: "main", items: [plan.items[1]] }), false);
+  const fullPlan = JSON.parse(fullPrev.stdout.trim().slice(9)).upload_review.plan;
+  const full = runPy(JSON.stringify({ library: "main", items: [{ ...fullPlan, data_base64: plan.items[1].data_base64 }] }), true);
+  expect(full.status).toBe(1);
+  expect(full.stderr).toContain("No space left on device");
+  expect(fs.readdirSync(bookDir).sort()).toEqual(before);
 });
 
 it("reports how far a preview selection is over the 250 MB limit", () => {

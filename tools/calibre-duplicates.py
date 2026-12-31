@@ -289,6 +289,22 @@ def event(ref, title, **fields):
     print('@@change ' + json.dumps({'calibre_id': ref['id'], 'uuid': ref['uuid'], 'title': title, **fields}, default=str), flush=True)
 
 
+def link_or_copy(source, destination):
+    """copytree's copy step: hard-link a book file into the backup, so the backup takes no space of its own.
+
+    Calibre renames or removes book files here, which leaves a link intact. It rewrites metadata.opf and
+    cover.jpg in place, which would change a link too, so those and small files are really copied, as is
+    anything that can't be linked (another disk, or a file this login may not link to).
+    """
+    if os.path.basename(source) not in ('metadata.opf', 'cover.jpg') and os.path.getsize(source) >= 1024 * 1024:
+        try:
+            os.link(source, destination)
+            return destination
+        except OSError:
+            pass
+    return shutil.copy2(source, destination)
+
+
 def resolve(api, library, app_db, review, saved, backup):
     """Merge one reviewed group into its keeper and trash the rest. Raises after any partial change."""
     keep, km = review.keep, review.km
@@ -296,7 +312,7 @@ def resolve(api, library, app_db, review, saved, backup):
     group_dir.mkdir(mode=0o700)
     for item in [keep, *(r for r, _ in review.removes)]:
         try:
-            shutil.copytree(inside(library, item['folder']), group_dir / str(item['id']), symlinks=True)
+            shutil.copytree(inside(library, item['folder']), group_dir / str(item['id']), symlinks=True, copy_function=link_or_copy)
         except OSError as error:
             # Before any change: main() skips only this group and carries on with the batch.
             raise DuplicateReviewError(f'Could not back up book {item["id"]}, so nothing in its group was changed: {error}') from error

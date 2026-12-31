@@ -20,6 +20,22 @@ def digest(file):
     return value.hexdigest()
 
 
+def link_or_copy(source, destination):
+    """copytree's copy step: hard-link a book file into the backup, so the backup takes no space of its own.
+
+    Calibre renames or removes book files here, which leaves a link intact. It rewrites metadata.opf and
+    cover.jpg in place, which would change a link too, so those and small files are really copied, as is
+    anything that can't be linked (another disk, or a file this login may not link to).
+    """
+    if os.path.basename(source) not in ('metadata.opf', 'cover.jpg') and os.path.getsize(source) >= 1024 * 1024:
+        try:
+            os.link(source, destination)
+            return destination
+        except OSError:
+            pass
+    return shutil.copy2(source, destination)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--apply', action='store_true')
@@ -122,7 +138,7 @@ def main():
     if not original.is_relative_to(library.resolve()):
         raise ValueError('Book folder is outside the library; no metadata was written.')
     if original.exists():
-        shutil.copytree(original, files / 'book', symlinks=True)
+        shutil.copytree(original, files / 'book', symlinks=True, copy_function=link_or_copy)
     else:
         (files / 'book').mkdir()
     manifest = {'book_id': book_id, 'uuid': book['uuid'], 'folder': folder, 'formats': formats, 'files': {}}

@@ -19,7 +19,7 @@
 #     beside it, and removes records whose folder is missing
 # The write scripts back up metadata.db before every apply, into CORPUS_BACKUP_DIR: a
 # .corpus-backups/<library> folder beside the library (not inside it, where Calibre's own checks
-# report each backup as an invalid book), pruned to the newest 20 or the last 30 days. Installed by tools/deploy.mjs
+# report each backup as an invalid book), pruned by use_backups below. Installed by tools/deploy.mjs
 # (--source-setup or --source-setup-user-key), which sets TOOLS_DIR.
 #
 # Where the library is comes from Calibre-Web's own settings in app.db, read on every call:
@@ -101,28 +101,61 @@ backup_dir() {
   fi
 }
 
-# For a write command: export the backup folder, and on an apply prune it first. A backup is a
-# metadata.db.before-* file with its .files folder, if it has one, kept or removed together. Keeps the
-# newest 20 backups whatever their age, and any from the last 30 days. Never prunes the library folder.
+# For a write command: export the backup folder, and on an apply prune it and check for free space first.
+# A backup is a metadata.db.before-* file with its .files folder, if it has one, kept or removed together.
+# Keeps the newest 10 backups; older ones only while under 30 days old and while the backups' total,
+# newest first, is within 1 GB. A file hard-linked from the library takes no space, so doesn't count.
+# Never prunes the library folder.
 use_backups() {
   backup_dir
   CORPUS_BACKUP_DIR="$BACKUP_DIR"
   export CORPUS_BACKUP_DIR
   case "$SSH_ORIGINAL_COMMAND" in *-apply) ;; *) return 0 ;; esac
-  [ "$BACKUP_DIR" = "$LIBRARY" ] && return 0
-  python3 - "$BACKUP_DIR" <<'PRUNE' || echo "corpus-source: pruning old backups failed; continuing" >&2
-import pathlib, shutil, sys, time
-backups = {}
+  if [ "$BACKUP_DIR" != "$LIBRARY" ]; then
+    python3 - "$BACKUP_DIR" "${CORPUS_BACKUP_MAX_MB:-1024}" <<'PRUNE' || echo "corpus-source: pruning old backups failed; continuing" >&2
+import collections, pathlib, shutil, stat, sys, time
+KEEP, DAYS, LIMIT = 10, 30, int(sys.argv[2]) * 1024 * 1024
+backups, files = {}, {}
 for p in pathlib.Path(sys.argv[1]).glob("metadata.db.before-*"):
-    backups.setdefault(p.name.removesuffix(".files"), []).append(p)
+    name = p.name.removesuffix(".files")
+    backups.setdefault(name, []).append(p)
+    inside = p.rglob("*") if p.is_dir() and not p.is_symlink() else [p]
+    files.setdefault(name, []).extend(s for s in (f.lstat() for f in inside) if stat.S_ISREG(s.st_mode))
+# A file with more links than the backups hold is still in the library: removing the backup frees nothing.
+links = collections.Counter(s.st_ino for found in files.values() for s in found)
 # A backup's age is its newest part's, so a pair is never split across the cut.
-newest = sorted(backups.values(), key=lambda parts: max(p.lstat().st_mtime for p in parts), reverse=True)
-cutoff = time.time() - 30 * 86400
-for parts in newest[20:]:
-    if max(p.lstat().st_mtime for p in parts) < cutoff:
-        for p in parts:
+def changed(name):
+    return max(p.lstat().st_mtime for p in backups[name])
+cutoff = time.time() - DAYS * 86400
+total = removed = freed = 0
+counted = set()
+for i, name in enumerate(sorted(backups, key=changed, reverse=True)):
+    # A file several backups link counts once, for the newest: removing only the older ones frees nothing.
+    size = 0
+    for s in files[name]:
+        if s.st_nlink <= links[s.st_ino] and s.st_ino not in counted:
+            counted.add(s.st_ino)
+            size += s.st_size
+    total += size
+    if i >= KEEP and (total > LIMIT or changed(name) < cutoff):
+        for p in backups[name]:
             shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+        removed += 1
+        freed += size
+if removed:
+    print(f"corpus-source: removed {removed} old backups ({freed / 1e6:.0f} MB)", file=sys.stderr)
 PRUNE
+  fi
+  # Stop before any change to the library rather than part-way through one. This comes after the pruning,
+  # which may be what frees the space: checked first, a full disk could never clear itself. A health repair is let through: it writes
+  # little, and moving old backups out of the library is how they come to be pruned.
+  [ "$SSH_ORIGINAL_COMMAND" = health-repair-apply ] && return 0
+  local need="${CORPUS_MIN_FREE_MB:-512}" free
+  free="$(df --output=avail -BM "$LIBRARY" | tail -n 1 | tr -dc '0-9')"
+  if [ "${free:-0}" -lt "$need" ]; then
+    echo "corpus-source: only ${free:-0} MB is free on the library's disk, and a change needs $need MB. Nothing in the library was changed. Free some space and try again." >&2
+    exit 1
+  fi
 }
 
 case "$SSH_ORIGINAL_COMMAND" in

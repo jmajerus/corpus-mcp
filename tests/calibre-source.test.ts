@@ -30,8 +30,8 @@ function setLibrary(settings: { dir: string; split?: boolean; splitDir?: string 
 }
 
 /** Runs the forced command as sshd would, for SSH_ORIGINAL_COMMAND `command`. */
-function source(command: string, input = "") {
-  return spawnSync("sh", [installed], { env: { ...process.env, SSH_ORIGINAL_COMMAND: command }, input, encoding: "utf8" });
+function source(command: string, input = "", env: Record<string, string> = {}) {
+  return spawnSync("sh", [installed], { env: { ...process.env, SSH_ORIGINAL_COMMAND: command, ...env }, input, encoding: "utf8" });
 }
 
 beforeEach(() => {
@@ -163,35 +163,108 @@ describe("corpus-source (forced command)", () => {
     fs.writeFileSync(path.join(tools, "calibre-tags.sh"), 'echo "backups=$CORPUS_BACKUP_DIR"\n');
     const backups = path.join(host, ".corpus-backups", "main");
     expect(source("tags-preview", "{}").stdout.trim()).toBe(`backups=${backups}`);
-    // 25 backups: the 20 newest stay; of the 5 older ones, only those over 30 days old go, .files folders too.
+    // 15 backups: the 10 newest stay whatever their age; of the 5 older ones, only those under 30 days old.
     const day = 86400;
     const now = Date.now() / 1000;
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 15; i++) {
       const name = path.join(backups, `metadata.db.before-tags-${String(i).padStart(2, "0")}`);
       fs.writeFileSync(name, "x");
-      const age = i < 20 ? i : i === 20 ? 10 : 40 + i;
+      const age = i < 10 ? i : i === 10 ? 12 : 40 + i;
       fs.utimesSync(name, now - age * day, now - age * day);
-      // Two backups with their .files folders: 24's goes with it; 5's stays with it, though older than 30 days.
-      if (i === 24 || i === 5) {
+      // Two backups with their .files folders: 14's goes with it; 5's stays with it, though older than 30 days.
+      if (i === 14 || i === 5) {
         fs.mkdirSync(`${name}.files`);
         fs.utimesSync(`${name}.files`, now - 90 * day, now - 90 * day);
       }
     }
     // A preview never prunes.
     source("tags-preview", "{}");
-    expect(fs.readdirSync(backups)).toHaveLength(27);
+    expect(fs.readdirSync(backups)).toHaveLength(17);
     expect(source("tags-apply", "{}").status).toBe(0);
-    const left = fs.readdirSync(backups).sort();
-    // 21 backups: the newest 20, and 19 (under 30 days). 21 to 24 went, each with its .files folder.
-    expect(left).toHaveLength(22);
-    expect(left).toContain("metadata.db.before-tags-20");
-    expect(left).toContain("metadata.db.before-tags-05.files");
-    expect(left.filter((n) => n.startsWith("metadata.db.before-tags-2") && n > "metadata.db.before-tags-20")).toEqual([]);
+    // The newest 10, and 10 (under 30 days). 11 to 14 went, 14 with its .files folder.
+    expect(fs.readdirSync(backups).sort()).toEqual([
+      ...Array.from({ length: 11 }, (_, i) => `metadata.db.before-tags-${String(i).padStart(2, "0")}`), "metadata.db.before-tags-05.files"].sort());
     // Nothing in the library folder itself is ever pruned.
     fs.writeFileSync(path.join(host, "main", "metadata.db.before-tags-old"), "x");
     fs.utimesSync(path.join(host, "main", "metadata.db.before-tags-old"), now - 400 * day, now - 400 * day);
     source("tags-apply", "{}");
     expect(fs.existsSync(path.join(host, "main", "metadata.db.before-tags-old"))).toBe(true);
+  });
+
+  it("caps the backups' total size, not counting files the library still has", () => {
+    fs.writeFileSync(path.join(tools, "calibre-tags.sh"), "echo ran\n");
+    const backups = path.join(host, ".corpus-backups", "main");
+    fs.mkdirSync(backups, { recursive: true });
+    const now = Date.now() / 1000;
+    const book = path.join(host, "main", "big.pdf");
+    fs.writeFileSync(book, Buffer.alloc(3 << 20));
+    // 14 recent backups. 11 and 13 hold a 3 MB copy each; 10 and 12 link the library's own file, which costs nothing.
+    for (let i = 0; i < 14; i++) {
+      const name = path.join(backups, `metadata.db.before-tags-${String(i).padStart(2, "0")}`);
+      fs.writeFileSync(name, "x");
+      if (i >= 10) {
+        fs.mkdirSync(`${name}.files`);
+        if (i % 2) fs.copyFileSync(book, path.join(`${name}.files`, "big.pdf"));
+        else fs.linkSync(book, path.join(`${name}.files`, "big.pdf"));
+        fs.utimesSync(`${name}.files`, now - i * 3600, now - i * 3600);
+      }
+      fs.utimesSync(name, now - i * 3600, now - i * 3600);
+    }
+    const out = source("tags-apply", "{}", { CORPUS_BACKUP_MAX_MB: "5" });
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stderr).toContain("removed 1 old backups (3 MB)");
+    const left = fs.readdirSync(backups);
+    expect(left).toContain("metadata.db.before-tags-12.files");
+    expect(left.filter((n) => n.startsWith("metadata.db.before-tags-13"))).toEqual([]);
+    expect(fs.existsSync(book)).toBe(true);
+  });
+
+  it("counts a file that several backups link once, in the newest", () => {
+    fs.writeFileSync(path.join(tools, "calibre-tags.sh"), "echo ran\n");
+    const backups = path.join(host, ".corpus-backups", "main");
+    fs.mkdirSync(backups, { recursive: true });
+    const now = Date.now() / 1000;
+    // 13 recent backups; 10, 11 and 12 link one 3 MB file the library no longer has: 3 MB in all, not 9.
+    const first = path.join(backups, "metadata.db.before-tags-10.files", "gone.pdf");
+    for (let i = 0; i < 13; i++) {
+      const name = path.join(backups, `metadata.db.before-tags-${String(i).padStart(2, "0")}`);
+      fs.writeFileSync(name, "x");
+      if (i >= 10) {
+        fs.mkdirSync(`${name}.files`);
+        if (i === 10) fs.writeFileSync(first, Buffer.alloc(3 << 20));
+        else fs.linkSync(first, path.join(`${name}.files`, "gone.pdf"));
+        fs.utimesSync(`${name}.files`, now - i * 3600, now - i * 3600);
+      }
+      fs.utimesSync(name, now - i * 3600, now - i * 3600);
+    }
+    const kept = source("tags-apply", "{}", { CORPUS_BACKUP_MAX_MB: "5" });
+    expect(kept.status, kept.stderr).toBe(0);
+    expect(fs.readdirSync(backups)).toHaveLength(16);
+    // Over the cap, all three go, and the 3 MB is reported once.
+    expect(source("tags-apply", "{}", { CORPUS_BACKUP_MAX_MB: "2" }).stderr).toContain("removed 3 old backups (3 MB)");
+    expect(fs.readdirSync(backups)).toHaveLength(10);
+  });
+
+  it("stops an apply before any change when the disk is nearly full, but not a preview or a health repair", () => {
+    fs.writeFileSync(path.join(tools, "calibre-tags.sh"), "echo ran\n");
+    const full = { CORPUS_MIN_FREE_MB: "999999999" };
+    const out = source("tags-apply", "{}", full);
+    expect(out.status).toBe(1);
+    expect(out.stdout).not.toContain("ran");
+    expect(out.stderr).toMatch(/only \d+ MB is free.*Nothing in the library was changed/);
+    // Old backups are pruned even so: on a full disk, that may be what frees the space.
+    const backups = path.join(host, ".corpus-backups", "main");
+    const old = Date.now() / 1000 - 40 * 86400;
+    for (let i = 0; i < 11; i++) {
+      const name = path.join(backups, `metadata.db.before-tags-${String(i).padStart(2, "0")}`);
+      fs.writeFileSync(name, "x");
+      fs.utimesSync(name, old - i, old - i);
+    }
+    expect(source("tags-apply", "{}", full).status).toBe(1);
+    expect(fs.readdirSync(backups)).toHaveLength(10);
+    expect(fs.readdirSync(backups)).not.toContain("metadata.db.before-tags-10");
+    expect(source("tags-preview", "{}", full).stdout).toContain("ran");
+    expect(source("health-repair-apply", "{}", full).stderr).not.toContain("is free on");
   });
 
   it("lets the hand-run scripts default to Calibre-Web's library", () => {

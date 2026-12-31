@@ -79,8 +79,9 @@ The snapshots are `metadata.db.before-duplicates-TIMESTAMP` and its matching `.f
 directory. The latter has one folder per group, named by the keeper's Calibre ID, with
 a folder per member record and `review.json` holding the reviewed fields, paths and
 file hashes. Both snapshots and `/.caltrash/` are
-excluded from sync to the corpus mirror. Snapshots remain on the source host until
-operator cleanup; a resolution may require space for both book folders plus their
+excluded from sync to the corpus mirror. Snapshots are pruned as
+[operations](../operations.md#calibre-jobs) describes. Book files of 1 MB or more are
+hard-linked into the snapshot, so a resolution needs space only for small files and
 copied unique formats. Backup failure stops before mutations.
 
 This is not an atomic multi-record operation. An error after copying a format may
