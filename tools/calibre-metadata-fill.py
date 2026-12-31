@@ -118,6 +118,22 @@ def comparable(fields):
     return {**fields, 'authors': [a.replace('|', ',') for a in fields['authors'] if a != 'Unknown']}
 
 
+def link_or_copy(source, destination):
+    """copytree's copy step: hard-link a book file into the backup, so the backup takes no space of its own.
+
+    Calibre renames or removes book files here, which leaves a link intact. It rewrites metadata.opf and
+    cover.jpg in place, which would change a link too, so those and small files are really copied, as is
+    anything that can't be linked (another disk, or a file this login may not link to).
+    """
+    if os.path.basename(source) not in ('metadata.opf', 'cover.jpg') and os.path.getsize(source) >= 1024 * 1024:
+        try:
+            os.link(source, destination)
+            return destination
+        except OSError:
+            pass
+    return shutil.copy2(source, destination)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('library', type=pathlib.Path)
@@ -161,7 +177,7 @@ def main():
                     if not folder.is_relative_to(args.library.resolve()):
                         raise FillPlanError(f'The folder of book {b["calibre_id"]} is outside the library; nothing was filled.')
                     if folder.exists():
-                        shutil.copytree(folder, saved / str(b['calibre_id']), symlinks=True)
+                        shutil.copytree(folder, saved / str(b['calibre_id']), symlinks=True, copy_function=link_or_copy)
                 message += f', and the folders of the {len(renamed)} books whose authors change to {saved}'
             print(message, flush=True)
             for b, now in ready:

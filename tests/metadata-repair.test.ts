@@ -87,3 +87,17 @@ it('fails before backup or mutation if the Calibre runtime is unavailable',()=>{
  const result=run(true);expect(result.status).toBe(1);expect(result.stderr).toContain('runtime is unavailable');
  expect(fs.readdirSync(library).filter(f=>f.startsWith('metadata.db.before-'))).toEqual([]);
 });
+it('links large book files into the backup, and copies the files Calibre rewrites in place',()=>{
+ const book=path.join(library,'book');
+ fs.writeFileSync(path.join(book,'large.bin'),Buffer.alloc(2<<20,1));
+ fs.writeFileSync(path.join(book,'metadata.opf'),Buffer.alloc(2<<20,2));
+ const result=run(true);expect(result.status,result.stderr).toBe(0);
+ const saved=path.join(library,fs.readdirSync(library).find(f=>f.endsWith('.files'))!,'book');
+ const inode=(dir:string,name:string)=>fs.statSync(path.join(dir,name)).ino;
+ expect(inode(saved,'large.bin')).toBe(inode(book,'large.bin'));
+ expect(inode(saved,'metadata.opf')).not.toBe(inode(book,'metadata.opf'));
+ expect(inode(saved,'notes.txt')).not.toBe(inode(book,'notes.txt'));
+ // The library losing the file, as a merge does, leaves the backup's.
+ fs.rmSync(path.join(book,'large.bin'));
+ expect(fs.statSync(path.join(saved,'large.bin')).size).toBe(2<<20);
+});

@@ -128,8 +128,9 @@ Jobs that change Calibre never run directly:
 3. The apply runs exactly that list, nothing newer. It backs up Calibre's
    `metadata.db` first and refreshes the index afterwards. Backups go to a
    `.corpus-backups/<library>` folder beside the library, not inside it, and
-   each apply prunes that folder to the newest 20 backups plus any from the
-   last 30 days.
+   each apply prunes that folder: the newest 10 backups stay, and older ones
+   while under 30 days old and within 1 GB in all. An apply stops before
+   changing anything if the library's disk has under 512 MB free.
 
 A preview with nothing to do says *Nothing to apply*. An applied job links to
 its entries in the change log.
@@ -626,7 +627,7 @@ check again. Nothing is deleted:
   `metadata.db.before-*` backups at the top of the library move to the backup
   folder beside it. Only the backups the check listed move, and only if their
   size and time are unchanged; a backup and its `.files` folder move together.
-  That folder keeps the newest 20 and any from the last 30 days, so the next
+  That folder keeps the newest 10, and older ones up to 30 days and 1 GB, so the next
   write job prunes the older ones.
 - **Move folders aside** (Folders with no record): the ticked folders move to
   `.corpus-holding/<library>/<time>/` beside the library, keeping their paths.

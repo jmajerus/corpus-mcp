@@ -78,7 +78,8 @@ were additional operator checks, outside the harness.
 
 The job log identifies `metadata.db.before-metadata-TIMESTAMP` and its companion
 `metadata.db.before-metadata-TIMESTAMP.files`. Keep them together. The companion
-contains the complete pre-write book folder and a checksum manifest. Both backup
+contains the complete pre-write book folder (book files of 1 MB or more as hard
+links to the library's) and a checksum manifest. Both backup
 creation and file verification finish before invoking the metadata writer.
 
 Pause further corrections to the affected book and review the failed job. As the

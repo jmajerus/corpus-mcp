@@ -193,8 +193,20 @@ forced command, never as a shell.
 Backups go to `.corpus-backups/<library>` beside the library (for example
 `/mnt/Calibre/.corpus-backups/main`), which the forced command creates. Inside the
 library, Calibre's own `check_library` lists each as an invalid book, and a restore
-of the library carries them along. Each apply prunes the folder to the newest 20
-backups plus any from the last 30 days, a backup and its `.files` folder together. If the folder can't be created (the login
+of the library carries them along. Each apply prunes the folder first, a backup and
+its `.files` folder together: the newest 10 stay, and older ones only while under 30
+days old and while the total, newest first, is within 1 GB (`CORPUS_BACKUP_MAX_MB`).
+
+A backup holds only what the change can damage. Adding a format saves just the book's
+`metadata.opf`. Metadata corrections, author fills and duplicate merges, which move or
+remove book folders, save the folder, but book files of 1 MB or more are hard links:
+they take no space while the library has the file, and keep it if the library loses it.
+A linked file is not a separate copy, so a later edit made in place (Calibre embedding
+metadata in a file, say) changes the backup's too; Proxmox backups cover that.
+
+After pruning, an apply stops before changing anything if the library's disk has under
+512 MB free (`CORPUS_MIN_FREE_MB`). A health repair is exempt, since moving old backups
+out of the library is how they come to be pruned. If the folder can't be created (the login
 can't write beside the library), the forced command says so and backs up into the
 library as before. Older backups already in the library are left where they are;
 the Library health page counts them. `calibre-import.sh`, run by hand, backs up into

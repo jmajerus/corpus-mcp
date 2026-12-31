@@ -11,7 +11,7 @@ one Calibre would make from the file (corpus-mcp found it because the file's own
 Preview inspects each file (running import plugins such as DeDRM on .kfx-zip when available, sniffing
 DRM and format validity) and checks the live Calibre library for exact file duplicates, unreviewed
 title/author/identifier matches, and target book state. Apply re-verifies each reviewed item, backs up
-metadata.db (and target book folders for add_format), converts MOBI/AZW/AZW3/PRC/KFX files to EPUB or
+metadata.db (and the target book's metadata.opf for add_format), converts MOBI/AZW/AZW3/PRC/KFX files to EPUB or
 PDF, and writes the new books or formats through Calibre's database API.
 """
 import argparse
@@ -470,6 +470,16 @@ def event(calibre_id, uuid, title, **fields):
     print('@@change ' + json.dumps({'calibre_id': calibre_id, 'uuid': uuid, 'title': title, **fields}, default=str), flush=True)
 
 
+def remove_partial_files(api, book_id, book_root, files_before, formats):
+    """Delete the part-written file a failed add_format leaves (a full disk, say): Calibre doesn't record it."""
+    with contextlib.suppress(Exception):
+        recorded = {pathlib.Path(api.format_abspath(book_id, f)).name for f in (api.formats(book_id) or ())}
+        for file in book_root.iterdir():
+            if (file.name not in files_before and file.name not in recorded and file.is_file()
+                    and file.suffix.lstrip('.').upper() in formats):
+                file.unlink()
+
+
 def apply_review(api, library, review, saved, backup):
     """Execute one reviewed upload (add_format or add_book) after metadata.db backup."""
     item = review.item
@@ -487,8 +497,12 @@ def apply_review(api, library, review, saved, backup):
         folder = api.field_for('path', book_id)
         book_root = inside(library, folder)
         book_dir = saved / str(book_id)
-        if not book_dir.exists():
-            shutil.copytree(book_root, book_dir, symlinks=True)
+        # Adding a format never touches the book's other files, so only the metadata.opf Calibre rewrites is
+        # saved. (Copying the whole folder here once filled the disk with copies of unchanged books.)
+        book_dir.mkdir(exist_ok=True)
+        if (book_root / 'metadata.opf').is_file() and not (book_dir / 'metadata.opf').exists():
+            shutil.copy2(book_root / 'metadata.opf', book_dir / 'metadata.opf')
+        files_before = {f.name for f in book_root.iterdir()}
         added_fmts = []
         try:
             for fmt in review.add_formats:
@@ -505,6 +519,7 @@ def apply_review(api, library, review, saved, backup):
                 raise UploadReviewError(f'No format could be added to book {book_id}.')
             api.dump_metadata([book_id])
         except BaseException:
+            remove_partial_files(api, book_id, book_root, files_before, review.add_formats)
             if added_fmts:
                 with contextlib.suppress(Exception):
                     api.remove_formats({book_id: added_fmts})
@@ -656,7 +671,7 @@ def main():
                         src.backup(dst)
                     saved = backup.with_name(backup.name + '.files')
                     saved.mkdir(mode=0o700)
-                    print(f'Backed up metadata.db to {backup} and target records to {saved}', flush=True)
+                    print(f'Backed up metadata.db to {backup} and the metadata.opf of books gaining a format to {saved}', flush=True)
                     for review in reviews:
                         apply_review(api, args.library, review, saved, backup)
 
